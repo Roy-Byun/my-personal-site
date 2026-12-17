@@ -38,6 +38,7 @@ from models import (
     FinanceMerchantRule,
     FinanceMonthlyClose,
     FinanceRecurring,
+    FinanceStatementImport,
     FinanceTransaction,
     FinanceValuation,
     FxRate,
@@ -1767,6 +1768,95 @@ def budgets_endpoint(_: User = Depends(require_admin), db: Session = Depends(get
     ).all()
     spent, _income = _category_flows(idx, CategoryIndex(cats), _settled_between(db, m_start, m_end), base_ccy)
     return {"base_currency": base_ccy, "budgets": _budgets_from_spend(idx, cats, spent, base_ccy)}
+
+
+def _parse_month(value: str) -> tuple[int, int]:
+    try:
+        y, m = (int(x) for x in value.split("-"))
+        date(y, m, 1)
+    except (ValueError, TypeError):
+        raise HTTPException(400, "month must be formatted YYYY-MM")
+    return y, m
+
+
+def _statement_coverage(db: Session) -> dict:
+    """{"YYYY-MM": [institution, ...]} for every month an imported statement
+    reaches the end of. A statement covering 1 Jun - 31 Aug counts for all three."""
+    out: dict = defaultdict(set)
+    for imp in db.query(FinanceStatementImport).filter(
+        FinanceStatementImport.period_start.isnot(None),
+        FinanceStatementImport.period_end.isnot(None),
+    ).all():
+        y, m = imp.period_start.year, imp.period_start.month
+        while (y, m) <= (imp.period_end.year, imp.period_end.month):
+            last = _month_range(y, m)[1]
+            if imp.period_end >= date.fromordinal(last.toordinal() - 1):
+                out[f"{y:04d}-{m:02d}"].add(imp.institution or "Statement")
+            y, m = (y + (m == 12), (m % 12) + 1)
+    return {k: sorted(v) for k, v in out.items()}
+
+
+@router.get("/month-view")
+def month_view(
+    month: Optional[str] = Query(default=None, description="YYYY-MM; default: latest month with a statement"),
+    _: User = Depends(require_admin), db: Session = Depends(get_db),
+):
+    """Budgets, top spending and top income for one month.
+
+    Spending only reaches the tracker when a bank statement is imported, so
+    the current month is mostly empty until the next statement arrives. With
+    no month given this opens on the latest month a statement covers.
+    """
+    profile = _get_or_create_profile(db)
+    base_ccy = profile.base_currency or "SGD"
+    idx = FxIndex(db)
+    today = date.today()
+    current = f"{today.year:04d}-{today.month:02d}"
+    coverage = _statement_coverage(db)
+    latest_statement = max((k for k in coverage if k <= current), default=None)
+
+    if month is None:
+        month = latest_statement or current
+    y, m = _parse_month(month)
+    month = f"{y:04d}-{m:02d}"
+
+    first = db.query(FinanceTransaction.transaction_date).order_by(
+        FinanceTransaction.transaction_date.asc()).first()
+    months = []
+    if first:
+        fy, fm = first[0].year, first[0].month
+        while (fy, fm) <= (today.year, today.month):
+            months.append(f"{fy:04d}-{fm:02d}")
+            fy, fm = (fy + (fm == 12), (fm % 12) + 1)
+    if current not in months:
+        months.append(current)
+
+    m_start, m_end = _month_range(y, m)
+    txns = _settled_between(db, m_start, m_end)
+    cats = db.query(FinanceCategory).order_by(
+        FinanceCategory.sort_order.asc(), FinanceCategory.name.asc()
+    ).all()
+    spent, income = _category_flows(idx, CategoryIndex(cats), txns, base_ccy)
+    top_id = {c.name: c.id for c in cats if c.parent_id is None}
+
+    def _top(flows):
+        rows = [{"category_id": top_id.get(k), "category": k, "amount_base": round(v, 2),
+                 "uncategorised": k == "Uncategorised"} for k, v in flows.items() if v > 0]
+        return sorted(rows, key=lambda x: x["amount_base"], reverse=True)[:5]
+
+    return {
+        "base_currency": base_ccy,
+        "month": month,
+        "is_current": month == current,
+        "months": months,
+        "latest_statement_month": latest_statement,
+        "statement": {"imported": month in coverage, "institutions": coverage.get(month, [])},
+        "only_recurring": bool(txns) and all(t.source == "recurring" for t in txns),
+        "budgets": _budgets_from_spend(idx, cats, spent, base_ccy),
+        "top_spending": _top(spent),
+        "top_income": _top(income),
+        "spend_total_base": round(sum(v for v in spent.values() if v > 0), 2),
+    }
 
 
 UNUSUAL_MONTH_FACTOR = 1.4   # months above 1.4× the median spend are flagged (trips, one-offs)
