@@ -644,3 +644,64 @@ def test_currency_codes_are_validated_not_500(client):
     # Lower case is accepted and normalised
     r = client.post("/finance/accounts", json={"name": "y", "account_type": "cash", "currency": "usd"})
     assert r.status_code == 201 and r.json()["currency"] == "USD"
+
+
+# ── Import coverage grid ────────────────────────────────────────────────────
+
+def _coverage_row(client, ref, year=2026):
+    r = client.get("/finance/imports/coverage", params={"year": year})
+    assert r.status_code == 200, r.text
+    rows = {row["ref"]: row for row in r.json()["accounts"]}
+    return rows.get(ref), r.json()["summary"]
+
+
+def _expected_empty(year, month, first=(2026, 9)):
+    this = TODAY.replace(day=1)
+    d = date(year, month, 1)
+    if d > this:
+        return "future"
+    if d == this:
+        return "open"
+    return "none" if (year, month) < first else "missing"
+
+
+def test_coverage_walks_a_statement_through_its_steps(client):
+    # Before any upload: no statement accounts, nothing to show.
+    assert client.get("/finance/imports/coverage", params={"year": 2026}).json()["accounts"] == []
+
+    iid = client.post("/finance/imports", content=json.dumps(PAYLOAD)).json()["id"]
+    row, summary = _coverage_row(client, "dbs")
+    assert row["exists"] is False
+    sep = row["months"][8]
+    assert sep["state"] == "accounts" and sep["imports"][0]["id"] == iid
+    assert summary["accounts"] == 2                 # dbs and robo, both September
+    for m in (1, 8, 10, 11, 12):                     # Jan-Aug untracked, Oct+ by date
+        assert row["months"][m - 1]["state"] == _expected_empty(2026, m), m
+
+    client.post(f"/finance/imports/{iid}/accounts")
+    row, _ = _coverage_row(client, "dbs")
+    assert row["exists"] is True and row["name"] == "DBS Multiplier"
+    assert row["months"][8]["state"] == "review"
+    assert row["months"][8]["imports"][0]["open_rows"] == 4
+
+    q = client.get(f"/finance/imports/{iid}/queue").json()
+    grab = next(x["id"] for x in q if x["status"] == "needs_review")
+    client.post(f"/finance/imports/{iid}/ignore", json={"row_ids": [grab]})
+    assert client.post(f"/finance/imports/{iid}/approve", json={}).status_code == 200
+    row, summary = _coverage_row(client, "dbs")
+    assert row["months"][8]["state"] == "done"
+    assert summary["review"] == 0 and summary["accounts"] == 0
+
+    # Other years: before the first statement is untracked, later is by date.
+    row, _ = _coverage_row(client, "dbs", year=2025)
+    assert {c["state"] for c in row["months"]} == {"none"}
+
+
+def test_coverage_uses_the_month_the_statement_ends(client):
+    p = copy.deepcopy(PAYLOAD)
+    p["statement"]["statement_period_start"] = "2026-08-15"
+    p["statement"]["statement_period_end"] = "2026-09-14"
+    client.post("/finance/imports", content=json.dumps(p))
+    row, _ = _coverage_row(client, "dbs")
+    assert row["months"][7]["state"] == "none"       # August: not this statement's month
+    assert row["months"][8]["state"] == "accounts"   # September: it is
