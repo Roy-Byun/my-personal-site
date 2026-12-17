@@ -14,6 +14,7 @@ import pytest
 
 _DB = os.path.join(tempfile.mkdtemp(), "finance_test.db")
 os.environ["DATABASE_URL"] = f"sqlite:///{_DB}"
+os.environ["STATEMENTS_DIR"] = os.path.join(os.path.dirname(_DB), "statements")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from fastapi import FastAPI  # noqa: E402
@@ -705,3 +706,46 @@ def test_coverage_uses_the_month_the_statement_ends(client):
     row, _ = _coverage_row(client, "dbs")
     assert row["months"][7]["state"] == "none"       # August: not this statement's month
     assert row["months"][8]["state"] == "accounts"   # September: it is
+
+# ── Original JSON kept on disk ──────────────────────────────────────────────
+
+def test_original_json_is_kept_by_statement_month(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("STATEMENTS_DIR", str(tmp_path))
+    raw = json.dumps(PAYLOAD, indent=2).encode()     # exact bytes, formatting included
+    imp = client.post("/finance/imports", content=raw).json()
+    iid = imp["id"]
+    expected = f"2026/2026-09/2026-09-30_dbs_dbs+robo_import-{iid}.json"
+    assert imp["original_file"] == expected and imp["archive_error"] is None
+    assert (tmp_path / expected).read_bytes() == raw
+
+    listed = {i["id"]: i for i in client.get("/finance/imports").json()}
+    assert listed[iid]["original_file"] == expected
+
+    r = client.get(f"/finance/imports/{iid}/original")
+    assert r.status_code == 200 and r.content == raw
+    assert f"import-{iid}.json" in r.headers["content-disposition"]
+
+    # Deleting the import keeps the file, moved out of the month folders.
+    assert client.delete(f"/finance/imports/{iid}").status_code == 204
+    assert not (tmp_path / expected).exists()
+    kept = list((tmp_path / "_deleted").glob(f"2026-09-30_dbs_dbs+robo_import-{iid}__deleted-*.json"))
+    assert len(kept) == 1 and kept[0].read_bytes() == raw
+
+
+def test_card_cycle_is_filed_under_the_month_it_ends(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("STATEMENTS_DIR", str(tmp_path))
+    p = copy.deepcopy(PAYLOAD)
+    p["statement"].update(institution="Citi Bank", statement_period_start="2026-08-15",
+                          statement_period_end="2026-09-14")
+    imp = client.post("/finance/imports", content=json.dumps(p)).json()
+    assert imp["original_file"] == f"2026/2026-09/2026-09-14_citi-bank_dbs+robo_import-{imp['id']}.json"
+
+
+def test_unwritable_folder_still_imports(client, tmp_path, monkeypatch):
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("x")                           # a file where the folder should be
+    monkeypatch.setenv("STATEMENTS_DIR", str(blocker))
+    r = client.post("/finance/imports", content=json.dumps(PAYLOAD))
+    assert r.status_code == 201
+    assert r.json()["original_file"] is None and "could not be saved" in r.json()["archive_error"]
+    assert client.get(f"/finance/imports/{r.json()['id']}/original").status_code == 404
