@@ -17,10 +17,10 @@ import time
 import uuid
 from collections import defaultdict
 from datetime import date, datetime
-from typing import List, Optional
+from typing import Annotated, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 from sqlalchemy.orm import Session
 
 import fx_fetcher
@@ -43,6 +43,20 @@ from models import (
     FxRate,
     User,
 )
+
+
+def _currency_code(v):
+    """3-letter ISO 4217 code, upper-cased. Anything else is a 422 instead of a
+    500 from the database (currency columns are VARCHAR(3))."""
+    if not isinstance(v, str):
+        raise ValueError("currency must be a 3-letter code such as SGD")
+    code = v.strip().upper()
+    if len(code) != 3 or not code.isascii() or not code.isalpha():
+        raise ValueError("currency must be a 3-letter code such as SGD")
+    return code
+
+
+Currency = Annotated[str, BeforeValidator(_currency_code)]
 
 router = APIRouter(prefix="/finance", tags=["finance"])
 
@@ -76,11 +90,11 @@ class ProfileOut(BaseModel):
 
 
 class ProfileUpdate(BaseModel):
-    base_currency: Optional[str] = None
-    goal_currency: Optional[str] = None
+    base_currency: Optional[Currency] = None
+    goal_currency: Optional[Currency] = None
     tax_resident: Optional[str] = None
     monthly_income: Optional[float] = None
-    income_currency: Optional[str] = None
+    income_currency: Optional[Currency] = None
     tax_reserve: Optional[float] = None
     personal_allowance_min: Optional[float] = None
     personal_allowance_max: Optional[float] = None
@@ -104,7 +118,7 @@ class GoalOut(BaseModel):
 class GoalCreate(BaseModel):
     label: str
     target_amount: float
-    target_currency: str = "KRW"
+    target_currency: Currency = "KRW"
     target_date: Optional[date] = None
     note: Optional[str] = None
     is_primary: bool = False
@@ -113,7 +127,7 @@ class GoalCreate(BaseModel):
 class GoalUpdate(BaseModel):
     label: Optional[str] = None
     target_amount: Optional[float] = None
-    target_currency: Optional[str] = None
+    target_currency: Optional[Currency] = None
     target_date: Optional[date] = None
     note: Optional[str] = None
     is_primary: Optional[bool] = None
@@ -148,7 +162,7 @@ class AccountCreate(BaseModel):
     name: str
     institution: Optional[str] = None
     account_type: str = "cash"
-    currency: str = "SGD"
+    currency: Currency = "SGD"
     external_ref: Optional[str] = None
     masked_identifier: Optional[str] = None
     opening_balance: float = 0.0
@@ -156,7 +170,7 @@ class AccountCreate(BaseModel):
     risk_role: Optional[str] = None
     liquidity_role: Optional[str] = None
     planned_monthly_contribution: Optional[float] = None
-    contribution_currency: Optional[str] = None
+    contribution_currency: Optional[Currency] = None
     is_active: bool = True
     sort_order: int = 0
     notes: Optional[str] = None
@@ -166,7 +180,7 @@ class AccountUpdate(BaseModel):
     name: Optional[str] = None
     institution: Optional[str] = None
     account_type: Optional[str] = None
-    currency: Optional[str] = None
+    currency: Optional[Currency] = None
     external_ref: Optional[str] = None
     masked_identifier: Optional[str] = None
     opening_balance: Optional[float] = None
@@ -174,7 +188,7 @@ class AccountUpdate(BaseModel):
     risk_role: Optional[str] = None
     liquidity_role: Optional[str] = None
     planned_monthly_contribution: Optional[float] = None
-    contribution_currency: Optional[str] = None
+    contribution_currency: Optional[Currency] = None
     is_active: Optional[bool] = None
     sort_order: Optional[int] = None
     notes: Optional[str] = None
@@ -216,9 +230,9 @@ class TransactionCreate(BaseModel):
     merchant_normalized: Optional[str] = None
     transaction_type: str
     amount: float = Field(description="signed: money in = +, money out = −")
-    currency: Optional[str] = None           # defaults to the account's currency
+    currency: Optional[Currency] = None           # defaults to the account's currency
     original_amount: Optional[float] = None
-    original_currency: Optional[str] = None
+    original_currency: Optional[Currency] = None
     exchange_rate: Optional[float] = None
     category_id: Optional[int] = None
     status: str = "settled"
@@ -236,7 +250,7 @@ class TransactionUpdate(BaseModel):
     merchant_normalized: Optional[str] = None
     transaction_type: Optional[str] = None
     amount: Optional[float] = None
-    currency: Optional[str] = None
+    currency: Optional[Currency] = None
     category_id: Optional[int] = None
     status: Optional[str] = None
     is_fixed_expense: Optional[bool] = None
@@ -274,7 +288,7 @@ class ValuationCreate(BaseModel):
     account_id: int
     as_of: date
     market_value: float
-    currency: str = "SGD"
+    currency: Currency = "SGD"
     total_return: Optional[float] = None
     return_percent: Optional[float] = None
     note: Optional[str] = None
@@ -283,7 +297,7 @@ class ValuationCreate(BaseModel):
 class ValuationUpdate(BaseModel):
     as_of: Optional[date] = None
     market_value: Optional[float] = None
-    currency: Optional[str] = None
+    currency: Optional[Currency] = None
     total_return: Optional[float] = None
     return_percent: Optional[float] = None
     note: Optional[str] = None
@@ -323,9 +337,9 @@ class FxRateOut(BaseModel):
 
 
 class FxManualIn(BaseModel):
-    base: str
-    quote: str
-    rate: float
+    base: Currency
+    quote: Currency
+    rate: float = Field(gt=0)
 
 
 # ── Profile ──────────────────────────────────────────────────────────────────
@@ -959,7 +973,7 @@ class CategoryCreate(BaseModel):
     parent_id: Optional[int] = None
     kind: Optional[str] = None            # defaults to the parent's kind, else "variable"
     monthly_budget: Optional[float] = None
-    budget_currency: Optional[str] = None
+    budget_currency: Optional[Currency] = None
     color: Optional[str] = None
     is_active: bool = True
     sort_order: int = 0
@@ -969,7 +983,7 @@ class CategoryUpdate(BaseModel):
     name: Optional[str] = None
     kind: Optional[str] = None
     monthly_budget: Optional[float] = None
-    budget_currency: Optional[str] = None
+    budget_currency: Optional[Currency] = None
     color: Optional[str] = None
     is_active: Optional[bool] = None
     sort_order: Optional[int] = None
@@ -1096,7 +1110,7 @@ class RecurringOut(BaseModel):
 class RecurringCreate(BaseModel):
     label: str
     amount: float = Field(gt=0)
-    currency: str = "SGD"
+    currency: Currency = "SGD"
     day_of_month: int = 1
     type: str = "expense"
     category_id: Optional[int] = None
@@ -1110,7 +1124,7 @@ class RecurringCreate(BaseModel):
 class RecurringUpdate(BaseModel):
     label: Optional[str] = None
     amount: Optional[float] = Field(default=None, gt=0)
-    currency: Optional[str] = None
+    currency: Optional[Currency] = None
     day_of_month: Optional[int] = None
     type: Optional[str] = None
     category_id: Optional[int] = None

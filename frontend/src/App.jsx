@@ -359,7 +359,7 @@ function AppInner() {
       url.searchParams.delete("invite");
       window.history.replaceState({}, "", url.toString());
     }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const handler = (e) => {

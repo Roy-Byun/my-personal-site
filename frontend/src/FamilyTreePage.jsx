@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useState } from "react";
 import {
   ReactFlow,
   Background,
@@ -280,7 +280,7 @@ export default function FamilyTreePage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [setNodes, setEdges]);
 
   useEffect(() => { fetchTree(); }, [fetchTree]);
 

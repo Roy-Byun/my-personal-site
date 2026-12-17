@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Camera, Gift, GitFork, MessageSquare, UtensilsCrossed, Users } from "lucide-react";
 import { useAuth } from "./AuthContext";
-import { flagEmoji } from "./countries";
 import FamilyPostsWidget from "./FamilyPostsWidget";
 import FamilyCalendarFull from "./FamilyCalendarFull";
 import FamilyCalendarWidget from "./FamilyCalendarWidget";
@@ -52,7 +51,6 @@ const ROLE_COLORS = {
 const MemberCard = ({ u }) => {
   const countdown = birthdayCountdown(u.birthday);
   const age = calcAge(u.birthday);
-  const flag = u.country_code ? flagEmoji(u.country_code.replace("+", "").trim()) : null;
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex flex-col items-center gap-3 hover:shadow-md transition-shadow">

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Ban, Copy, Link, Pencil, Plus, Shield, Trash2, User, UserPlus, X } from "lucide-react";
 import CountryCodeSelect from "./CountryCodeSelect";
-import { COUNTRIES, flagEmoji } from "./countries";
+import { COUNTRIES } from "./countries";
 
 // ── helpers ────────────────────────────────────────────────────────────────
 
