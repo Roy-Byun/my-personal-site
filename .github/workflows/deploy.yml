@@ -41,6 +41,7 @@ jobs:
           SMTP_PASSWORD=${{ secrets.SMTP_PASSWORD }}
           SMTP_FROM=${{ secrets.SMTP_FROM }}
           SMTP_STARTTLS=${{ secrets.SMTP_STARTTLS }}
+          BACKUP_DIR=${{ secrets.BACKUP_DIR }}
           EOF
 
       - name: Build and Deploy

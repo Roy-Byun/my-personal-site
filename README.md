@@ -72,6 +72,21 @@ pytest
 
 Admin-only personal finance at `/finance`: a signed ledger with two-leg transfers, budgets, recurring costs, Emergency Fund, investments and AI statement import with a review queue. See [docs/finance/](docs/finance) for the design decisions, the import JSON contract (v1.1) and the schema.
 
+**Database backups**
+
+The `db-backup` service dumps the Postgres database once a day (`scripts/db-backup.sh`) and keeps the last 14 days.
+
+- **Where:** `/srv/personal-site-backups` on the Mini PC by default. To change it, set the `BACKUP_DIR` repository secret (Settings → Secrets → Actions) to another absolute path, ideally a Syncthing folder so copies leave the machine. It must be outside the repo checkout, because each deploy cleans that folder.
+- **Check it's working:** `docker compose logs db-backup` shows an `ok site-….dump` line per backup; `ls -lh /srv/personal-site-backups`.
+- **Take one now:** `docker compose exec db-backup sh /scripts/db-backup.sh --once`
+- **Restore** (replaces the current data — stop the backend first):
+
+```bash
+docker compose stop backend
+docker compose exec -T db sh -c 'pg_restore --clean --if-exists --no-owner -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < /srv/personal-site-backups/site-YYYY-MM-DD_HHMM.dump
+docker compose start backend
+```
+
 **Common Environment Variables**
 
 - `DATABASE_URL` — connection string for Postgres (used by the backend). If not set, a local SQLite fallback is used.
