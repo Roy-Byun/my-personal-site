@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from auth_utils import (
     create_access_token, get_current_user, hash_password, verify_password,
 )
+import rate_limit
 from database import get_db
 from models import InviteToken, User
 
@@ -92,9 +93,13 @@ def _set_cookie(response: Response, user: User, request: Request | None = None) 
 
 @router.post("/login", response_model=UserOut)
 def login(body: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    ip = rate_limit.client_ip(request)
+    rate_limit.check(body.username, ip)  # 429 before spending time on bcrypt
     user = db.query(User).filter(User.username == body.username).first()
     if not user or not verify_password(body.password, user.hashed_password):
+        rate_limit.record_failure(body.username, ip)
         raise HTTPException(status_code=401, detail="Invalid username or password")
+    rate_limit.record_success(body.username)
     if not getattr(user, "is_active", True):
         raise HTTPException(status_code=403, detail="Account has been deactivated. Contact admin.")
     if getattr(user, "is_suspended", False):
