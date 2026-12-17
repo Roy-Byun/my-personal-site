@@ -4,6 +4,7 @@ from typing import List, Optional
 import logging
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -286,6 +287,11 @@ async def import_ics(
         raise HTTPException(400, "Only .ics files are accepted")
 
     content = await file.read()
+    # Parsing + DB inserts are blocking; keep them off the event loop.
+    return await run_in_threadpool(_import_ics_content, content, current_user, db)
+
+
+def _import_ics_content(content: bytes, current_user: User, db: Session):
     try:
         from icalendar import Calendar as ICalCalendar
         cal = ICalCalendar.from_ical(content)

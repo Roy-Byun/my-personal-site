@@ -73,10 +73,13 @@ class FxIndex:
 def get_profile(db: Session) -> FinanceProfile:
     profile = db.query(FinanceProfile).first()
     if not profile:
+        # flush, not commit: committing here would end the caller's
+        # transaction early and release any row locks it holds (e.g. the
+        # import lock in approve_import). The profile is seeded at startup,
+        # so this path is only a fallback; the caller's commit persists it.
         profile = FinanceProfile()
         db.add(profile)
-        db.commit()
-        db.refresh(profile)
+        db.flush()
     return profile
 
 

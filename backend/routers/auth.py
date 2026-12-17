@@ -5,6 +5,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from auth_utils import (
@@ -108,10 +109,12 @@ def login(body: LoginRequest, request: Request, response: Response, db: Session 
 
 @router.post("/register", response_model=UserOut, status_code=201)
 def register(body: RegisterRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    # FOR UPDATE: concurrent sign-ups with the same link queue up here; once the
+    # first commits, the others re-check used_at and find the invite spent.
     invite = db.query(InviteToken).filter(
         InviteToken.token == body.invite_token,
         InviteToken.used_at == None,
-    ).first()
+    ).with_for_update().first()
     if not invite or invite.expires_at < datetime.utcnow():
         raise HTTPException(400, "Invalid or expired invite link.")
 
@@ -138,7 +141,12 @@ def register(body: RegisterRequest, request: Request, response: Response, db: Se
         profile_picture_url=body.profile_picture_url,
     )
     db.add(user)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        # Lost a race with a simultaneous sign-up for the same username/email.
+        db.rollback()
+        raise HTTPException(400, "Username or email already in use.")
     invite.used_at = datetime.utcnow()
     invite.used_by_id = user.id
     db.commit()

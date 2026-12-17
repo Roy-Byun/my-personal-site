@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta
 from typing import List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
@@ -183,8 +184,15 @@ def _context(db: Session, payload_refs=()) -> StagingContext:
     )
 
 
-def _get_import(db: Session, import_id: int) -> FinanceStatementImport:
-    imp = db.query(FinanceStatementImport).filter(FinanceStatementImport.id == import_id).first()
+def _get_import(db: Session, import_id: int, lock: bool = False) -> FinanceStatementImport:
+    """Fetch an import. With lock=True the row is held (SELECT ... FOR UPDATE)
+    until the transaction ends, so two requests acting on the same import
+    (double-clicked Approve, two tabs) run one after the other instead of both
+    promoting the same staged rows. SQLite ignores FOR UPDATE (fine for dev)."""
+    q = db.query(FinanceStatementImport).filter(FinanceStatementImport.id == import_id)
+    if lock:
+        q = q.with_for_update()
+    imp = q.first()
     if not imp:
         raise HTTPException(404, "Import not found")
     return imp
@@ -226,6 +234,12 @@ async def upload_import(
     raw_bytes = await request.body()
     if len(raw_bytes) > MAX_IMPORT_BYTES:
         raise HTTPException(413, "Import payload too large (max 2 MB)")
+    # Validation + DB work is blocking; run it off the event loop so one big
+    # upload doesn't freeze every other request on this (single) worker.
+    return await run_in_threadpool(_create_import, raw_bytes, db)
+
+
+def _create_import(raw_bytes: bytes, db: Session):
     try:
         raw = json.loads(raw_bytes or b"null")
     except ValueError as e:
@@ -420,7 +434,7 @@ def create_missing_accounts(
     import_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db),
 ):
     """Create the accounts declared in the payload's accounts[] that don't exist yet."""
-    imp = _get_import(db, import_id)
+    imp = _get_import(db, import_id, lock=True)
     known = {a.external_ref for a in db.query(FinanceAccount).all() if a.external_ref}
     created = []
     for a in _payload_accounts(imp):
@@ -464,7 +478,7 @@ def approve_import(
     linked legs; if the other statement already produced the counter leg it is
     linked instead of duplicated.
     """
-    imp = _get_import(db, import_id)
+    imp = _get_import(db, import_id, lock=True)
     q = db.query(FinanceImportTransaction).filter(
         FinanceImportTransaction.import_id == import_id,
         FinanceImportTransaction.approved_transaction_id.is_(None),
@@ -679,7 +693,7 @@ def ignore_rows(
     import_id: int, row_ids: List[int] = Body(..., embed=True),
     _: User = Depends(require_admin), db: Session = Depends(get_db),
 ):
-    imp = _get_import(db, import_id)
+    imp = _get_import(db, import_id, lock=True)
     n = 0
     for row in db.query(FinanceImportTransaction).filter(
         FinanceImportTransaction.import_id == import_id,
@@ -695,7 +709,7 @@ def ignore_rows(
 
 @router.delete("/imports/{import_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_import(import_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
-    imp = _get_import(db, import_id)
+    imp = _get_import(db, import_id, lock=True)
     if _counts(db, import_id)["approved"]:
         raise HTTPException(409, "This import has approved rows — delete those transactions first")
     db.query(FinanceImportTransaction).filter(FinanceImportTransaction.import_id == import_id).delete()
