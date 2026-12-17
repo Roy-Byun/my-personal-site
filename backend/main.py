@@ -211,6 +211,8 @@ def _seed_finance_categories() -> None:
         if not db.query(FinanceCategory).count():
             seed_default_categories(db)
         get_profile(db)  # make sure the singleton profile row exists
+        from routers.finance_imports import refresh_all_import_statuses
+        refresh_all_import_statuses(db)  # repair statuses left stale by older code
         db.commit()
         # Statement balances -> checkpoints/valuations for imports approved
         # before anchors existed. Idempotent, so it simply runs every start.

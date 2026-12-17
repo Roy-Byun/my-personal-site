@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from auth_utils import get_optional_user, require_admin
 from database import get_db
-from github_client import fetch_repo_metadata, list_user_repos
+from github_client import fetch_repo_metadata, list_user_repos, normalize_repo
 import os
 from models import Project, ProjectTask, User
 
@@ -128,7 +128,9 @@ def create_project(
         raise HTTPException(400, f"project_type must be one of {PROJECT_TYPES}")
     if body.status not in PROJECT_STATUSES:
         raise HTTPException(400, f"status must be one of {PROJECT_STATUSES}")
-    project = Project(**body.model_dump(), created_by_id=current_user.id)
+    data = body.model_dump()
+    data["github_repo"] = normalize_repo(data.get("github_repo"))
+    project = Project(**data, created_by_id=current_user.id)
     db.add(project)
     db.commit()
     db.refresh(project)
@@ -150,6 +152,8 @@ def update_project(
         raise HTTPException(400, f"project_type must be one of {PROJECT_TYPES}")
     if "status" in data and data["status"] not in PROJECT_STATUSES:
         raise HTTPException(400, f"status must be one of {PROJECT_STATUSES}")
+    if "github_repo" in data:
+        data["github_repo"] = normalize_repo(data["github_repo"])
     for field, val in data.items():
         setattr(project, field, val)
     project.updated_at = datetime.utcnow()

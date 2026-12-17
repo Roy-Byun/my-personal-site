@@ -227,7 +227,23 @@ def _reevaluate(db: Session, import_id: int) -> None:
         evaluate_row(row, ctx)
 
 
+def refresh_all_import_statuses(db: Session) -> int:
+    """Recompute every import's status from its rows (repairs ones left stale).
+    Returns how many changed."""
+    changed = 0
+    for imp in db.query(FinanceStatementImport).all():
+        before = imp.status
+        _refresh_import_status(db, imp)
+        changed += imp.status != before
+    if changed:
+        db.commit()
+    return changed
+
+
 def _refresh_import_status(db: Session, imp: FinanceStatementImport) -> None:
+    # Sessions don't autoflush: write pending row-status changes first, or the
+    # counts below still see the old statuses and the import stays half-done.
+    db.flush()
     counts = _counts(db, imp.id)
     open_rows = counts["pending"] + counts["needs_review"] + counts["duplicate"]
     if counts["approved"] == 0:
@@ -441,7 +457,8 @@ def import_coverage(
         missing_acct = any(r not in by_ref for r in refs)
         counts = _counts(db, imp.id)
         open_rows = counts.get("pending", 0) + counts.get("needs_review", 0) + counts.get("duplicate", 0)
-        stage = "accounts" if missing_acct else ("review" if open_rows or imp.status != "completed" else "done")
+        # Done once no row is left to decide on (approved or ignored).
+        stage = "accounts" if missing_acct else ("review" if open_rows else "done")
         for ref in refs:
             if ref not in first_month or month < first_month[ref]:
                 first_month[ref] = month

@@ -257,7 +257,7 @@ export default function FamilyCalendarFull() {
                       const meta = TYPE_META[ev.event_type] ?? TYPE_META.custom;
                       return (
                         <div key={i} className={`text-[10px] font-medium px-1 py-0.5 rounded truncate leading-tight ${meta.bg} ${meta.text}`}>
-                          {meta.emoji} {ev.title}
+                          {ev.title?.startsWith(meta.emoji) ? ev.title : `${meta.emoji} ${ev.title}`}
                         </div>
                       );
                     })}
@@ -320,7 +320,7 @@ export default function FamilyCalendarFull() {
                     <div className="flex items-start gap-2">
                       <span className="text-base leading-none mt-0.5">{meta.emoji}</span>
                       <div className="flex-1 min-w-0">
-                        <p className={`font-semibold text-sm ${meta.text}`}>{ev.title}</p>
+                        <p className={`font-semibold text-sm ${meta.text}`}>{ev.title?.startsWith(meta.emoji) ? ev.title.slice(meta.emoji.length).trim() : ev.title}</p>
                         {ev.end_date && ev.end_date !== ev.event_date && (
                           <p className="text-[11px] text-slate-400 mt-0.5">Until {ev.end_date}</p>
                         )}
