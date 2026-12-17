@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from auth_utils import require_admin
 from database import get_db
 from finance import constants as C
-from finance import ledger, statement_archive
+from finance import anchors, ledger, statement_archive
 from finance.import_validation import (
     IMPORT_SCHEMA,
     ImportAccount,
@@ -360,7 +360,7 @@ Rules:
 5. For foreign-currency charges fill original_amount (signed like amount) and original_currency (any ISO code, e.g. JPY, CAD), and exchange_rate if shown.
 6. Set confidence 0–1 per row; set needs_review=true for anything ambiguous.
 7. Put statement-level problems (parse issues, balance mismatch, unclear rows) in warnings[].
-8. Fill accounts[].statement_closing_balance when the statement shows it — it is used to check the import.
+8. Fill accounts[].statement_closing_balance and accounts[].statement_opening_balance when the statement shows them, in the account's currency. The tracker uses them as the bank's confirmed balances. For investment accounts the closing balance is the market value on the statement date.
 9. List EVERY account the statement shows in accounts[], including accounts with no transactions this period (e.g. a fixed deposit in a consolidated statement). That is how the tracker knows this month's statement for that account is in.
 
 My accounts (external_ref: name):
@@ -738,6 +738,9 @@ def approve_import(
 
     db.flush()
     _check_closing_balances(db, imp)
+    # The statement's own balances become the tracker's anchors (checkpoints for
+    # cash accounts, valuations for investments) — see finance/anchors.py.
+    anchors.record_from_import(db, imp, ledger.base_currency(db))
     _refresh_import_status(db, imp)
     db.commit()
     invalidate_summary_cache()
@@ -838,7 +841,7 @@ def _check_closing_balances(db: Session, imp: FinanceStatementImport) -> None:
         acc = by_ref.get(pa.external_account_ref)
         if acc is None or pa.statement_closing_balance is None or acc.account_type == "investment":
             continue
-        settled, pending = ledger.account_balances(db, [acc], as_of=imp.period_end)[acc.id]
+        settled, pending = ledger.account_balances(db, [acc], as_of=imp.period_end, use_checkpoints=False)[acc.id]
         if abs(settled - pa.statement_closing_balance) > 0.01:
             db.add(FinanceImportWarning(
                 import_id=imp.id, type="account_balance_mismatch",

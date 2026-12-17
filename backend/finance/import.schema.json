@@ -108,6 +108,12 @@
               "number",
               "null"
             ]
+          },
+          "statement_opening_balance": {
+            "type": [
+              "number",
+              "null"
+            ]
           }
         }
       }

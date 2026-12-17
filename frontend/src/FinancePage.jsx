@@ -179,11 +179,97 @@ const AccountModal = ({ initial, onClose, onSaved }) => {
   );
 };
 
+// Statement check: what the bank reported vs the tracker's own running total.
+const ReconcileModal = ({ row, onClose, onChanged }) => {
+  const [busy, setBusy] = useState("");
+  const [err, setErr] = useState("");
+  const adjust = async (asOf) => {
+    setBusy(asOf); setErr("");
+    try {
+      await api(`/accounts/${row.account_id}/reconcile`, { method: "POST", body: JSON.stringify({ as_of: asOf }) });
+      await onChanged();
+    } catch (e) { setErr(e.message); } finally { setBusy(""); }
+  };
+  const checks = [...row.checkpoints].reverse();
+  return (
+    <Modal title={`Statement check — ${row.name}`} onClose={onClose}>
+      <p className="text-sm text-slate-600 mb-3">
+        The balance shown follows the bank. Here each statement balance is compared with the tracker&apos;s own
+        running total since the previous one. A difference means a transaction is missing, doubled or dated in the
+        wrong month. Fix the oldest one first. If you can&apos;t find it, <b>Adjust</b> adds one adjustment transaction for the difference.
+      </p>
+      {err && <p className="mb-3 text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{err}</p>}
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="text-left text-[10px] uppercase tracking-widest text-slate-400 border-b">
+            <tr><th className="py-2 pr-2">Date</th><th className="py-2 px-2 text-right">Bank</th>
+              <th className="py-2 px-2 text-right">Tracker</th><th className="py-2 px-2 text-right">Difference</th><th className="py-2 pl-2"></th></tr>
+          </thead>
+          <tbody>
+            {checks.length === 0 && <tr><td colSpan={5} className="py-6 text-center text-slate-400">No statement balances yet.</td></tr>}
+            {checks.map((c) => (
+              <tr key={`${c.as_of}-${c.kind}`} className="border-b last:border-0">
+                <td className="py-2 pr-2 whitespace-nowrap">{c.as_of}<span className="text-[11px] text-slate-400"> {c.kind}</span></td>
+                <td className="py-2 px-2 text-right">{fmtMoney(c.statement, row.currency)}
+                  {c.statement_base != null && <div className="text-[11px] text-slate-400">{fmtMoney(c.statement_base, c.base_currency)}</div>}</td>
+                <td className="py-2 px-2 text-right text-slate-500">{fmtMoney(c.tracker, row.currency)}</td>
+                <td className={`py-2 px-2 text-right font-semibold ${c.matches ? "text-emerald-600" : "text-amber-700"}`}>
+                  {c.matches ? "✓" : fmtMoney(c.difference, row.currency)}</td>
+                <td className="py-2 pl-2 text-right">
+                  {!c.matches && (
+                    <button onClick={() => adjust(c.as_of)} disabled={!!busy}
+                      className="text-xs font-semibold text-indigo-600 border border-indigo-200 rounded-lg px-2 py-1 hover:bg-indigo-50 disabled:opacity-50 whitespace-nowrap">
+                      {busy === c.as_of ? "Adding…" : "Adjust"}
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Modal>
+  );
+};
+
+const CheckedCell = ({ r, onOpen }) => {
+  if (!r) return <span className="text-slate-300">—</span>;
+  if (r.mismatches > 0) {
+    return (
+      <button onClick={onOpen} className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5 hover:bg-amber-100 whitespace-nowrap">
+        ≠ {r.mismatches} to check
+      </button>
+    );
+  }
+  if (!r.last_checked) {
+    return <span className="text-xs text-amber-700 whitespace-nowrap" title="No statement or valuation yet">
+      {r.account_type === "investment" ? "Add a valuation" : "No statement yet"}</span>;
+  }
+  return (
+    <button onClick={onOpen} title={`Last confirmed by a statement or valuation on ${r.last_checked}`}
+      className={`text-xs whitespace-nowrap hover:underline ${r.stale ? "text-amber-700 font-semibold" : "text-emerald-700"}`}>
+      {r.stale ? `${r.days_since_checked} days ago` : `✓ ${r.last_checked}`}
+    </button>
+  );
+};
+
 const AccountsTab = ({ accounts, reload }) => {
   const [modal, setModal] = useState(null);
   const [del, setDel] = useState(null);
   const [err, setErr] = useState("");
+  const [checks, setChecks] = useState({});
+  const [checkRow, setCheckRow] = useState(null);
   const typeLabel = Object.fromEntries(ACCOUNT_TYPES);
+  const loadChecks = useCallback(async () => {
+    try {
+      const rows = await api("/accounts/reconciliation");
+      setChecks(Object.fromEntries(rows.map((r) => [r.account_id, r])));
+    } catch (e) { setErr(e.message); }
+  }, []);
+  useEffect(() => { loadChecks(); }, [loadChecks, accounts]);
+  const checkList = Object.values(checks);
+  const toCheck = checkList.filter((r) => r.mismatches > 0).length;
+  const stale = checkList.filter((r) => r.stale && r.mismatches === 0).length;
   const remove = async (id) => {
     try { await api(`/accounts/${id}`, { method: "DELETE" }); setDel(null); reload(); }
     catch (e) { setErr(e.message); }
@@ -197,17 +283,26 @@ const AccountsTab = ({ accounts, reload }) => {
         </button>
       </div>
       {err && <p className="mb-3 text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{err}</p>}
+      {(toCheck > 0 || stale > 0) && (
+        <p className="mb-3 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 flex items-start gap-1.5">
+          <AlertTriangle className="w-4 h-4 mt-0.5 flex-none" />
+          <span>
+            {toCheck > 0 && <>{toCheck} account{toCheck > 1 ? "s" : ""} where the tracker&apos;s transactions don&apos;t add up to the bank&apos;s balance (click <b>≠ to check</b>). </>}
+            {stale > 0 && <>{stale} account{stale > 1 ? "s" : ""} not confirmed by a statement or valuation in over 35 days.</>}
+          </span>
+        </p>
+      )}
       <div className="overflow-x-auto bg-white rounded-2xl border border-slate-200 shadow-sm">
         <table className="w-full text-sm">
           <thead className="text-left text-[10px] uppercase tracking-widest text-slate-400 border-b">
             <tr>
               <th className="px-4 py-3">Account</th><th className="px-4 py-3">Type</th>
-              <th className="px-4 py-3 text-right">Balance</th><th className="px-4 py-3">Import ref</th>
+              <th className="px-4 py-3 text-right">Balance</th><th className="px-4 py-3">Checked</th><th className="px-4 py-3">Import ref</th>
               <th className="px-4 py-3">Risk</th><th className="px-4 py-3">Planned/mo</th><th className="px-4 py-3"></th>
             </tr>
           </thead>
           <tbody>
-            {accounts.length === 0 && <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-400">No accounts yet.</td></tr>}
+            {accounts.length === 0 && <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-400">No accounts yet.</td></tr>}
             {accounts.map((a) => (
               <tr key={a.id} className={`border-b last:border-0 ${a.is_active ? "" : "opacity-50"}`}>
                 <td className="px-4 py-3 font-semibold text-slate-700">{a.name}
@@ -219,6 +314,7 @@ const AccountsTab = ({ accounts, reload }) => {
                   {fmtMoney(a.balance, a.currency)}
                   {a.pending ? <div className="text-[10px] font-bold text-amber-600">{fmtMoney(a.pending, a.currency)} pending</div> : null}
                 </td>
+                <td className="px-4 py-3"><CheckedCell r={checks[a.id]} onOpen={() => setCheckRow(checks[a.id])} /></td>
                 <td className="px-4 py-3 text-slate-500 font-mono text-xs">{a.external_ref || "—"}</td>
                 <td className="px-4 py-3 capitalize text-slate-600">{(a.risk_role || "—").replace("_", " ")}</td>
                 <td className="px-4 py-3">{a.planned_monthly_contribution != null ? fmtMoney(a.planned_monthly_contribution, a.contribution_currency || a.currency) : "—"}</td>
@@ -231,7 +327,11 @@ const AccountsTab = ({ accounts, reload }) => {
           </tbody>
         </table>
       </div>
-      <p className="text-[11px] text-slate-400 mt-2">Balance = opening balance + settled transactions (investments: latest valuation + contributions since).</p>
+      <p className="text-[11px] text-slate-400 mt-2">Balance = the latest statement balance + settled transactions posted since (investments: latest valuation + contributions since; accounts with no statement: opening balance + all settled transactions).</p>
+      {checkRow && (
+        <ReconcileModal row={checks[checkRow.account_id] || checkRow} onClose={() => setCheckRow(null)}
+          onChanged={async () => { await loadChecks(); reload(); }} />
+      )}
       {modal && <AccountModal initial={modal.id ? modal : null} onClose={() => setModal(null)} onSaved={reload} />}
       {del && (
         <Modal title={`Delete — ${del.name}`} onClose={() => setDel(null)}>

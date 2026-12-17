@@ -13,8 +13,8 @@ from datetime import date
 import pytest
 
 _DB = os.path.join(tempfile.mkdtemp(), "finance_test.db")
-os.environ["DATABASE_URL"] = f"sqlite:///{_DB}"
-os.environ["STATEMENTS_DIR"] = os.path.join(os.path.dirname(_DB), "statements")
+os.environ.setdefault("DATABASE_URL", f"sqlite:///{_DB}")   # conftest.py normally sets it first
+os.environ.setdefault("STATEMENTS_DIR", os.path.join(os.path.dirname(_DB), "statements"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from fastapi import FastAPI  # noqa: E402

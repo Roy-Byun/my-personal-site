@@ -22,6 +22,7 @@ from models import (
 )
 
 from . import constants as C
+from . import anchors
 from .fingerprint import transaction_fingerprint
 
 
@@ -120,11 +121,16 @@ def fingerprint_for(txn: FinanceTransaction, account: Optional[FinanceAccount]) 
 # ── Balances ─────────────────────────────────────────────────────────────────
 
 def account_balances(
-    db: Session, accounts: List[FinanceAccount], as_of: Optional[date] = None
+    db: Session, accounts: List[FinanceAccount], as_of: Optional[date] = None,
+    use_checkpoints: bool = True,
 ) -> Dict[int, Tuple[float, float]]:
     """{account_id: (settled_value, pending_value)} in the account's currency.
 
-    Cash-like accounts: opening_balance + Σ settled signed amounts.
+    Cash-like accounts with a statement checkpoint: the bank's balance at the
+    latest checkpoint + Σ settled amounts POSTED after it (see finance.anchors).
+    use_checkpoints=False gives the raw running total instead, which is what
+    the statement checks compare against.
+    Cash-like accounts without one: opening_balance + Σ settled signed amounts.
     Investment accounts with a valuation: latest market value + Σ settled
     amounts dated after that valuation (contributions made since).
     Pending = Σ pending signed amounts, shown separately.
@@ -147,14 +153,23 @@ def account_balances(
     for v in vq.order_by(FinanceValuation.as_of.desc(), FinanceValuation.id.desc()).all():
         latest_val.setdefault(v.account_id, v)
 
+    checkpoints = anchors.latest_checkpoints(db, ids, as_of) if use_checkpoints else {}
+
     out: dict = {}
     for acc in accounts:
         ts = txns_by_acc.get(acc.id, [])
         pending = sum(t.amount for t in ts if t.status == "pending")
         val = latest_val.get(acc.id) if acc.account_type == "investment" else None
+        cp = checkpoints.get(acc.id) if acc.account_type != "investment" else None
         if val is not None:
             settled = val.market_value + sum(
                 t.amount for t in ts if t.status == "settled" and t.transaction_date > val.as_of
+            )
+        elif cp is not None:
+            settled = cp.balance + sum(
+                t.amount for t in ts if t.status == "settled"
+                and anchors.effective_date(t) > cp.as_of
+                and (as_of is None or anchors.effective_date(t) <= as_of)
             )
         else:
             settled = float(acc.opening_balance or 0.0) + sum(
