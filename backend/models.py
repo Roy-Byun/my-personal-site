@@ -392,6 +392,28 @@ class FinanceTransaction(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class FinanceBalanceCheckpoint(Base):
+    """A balance the bank itself reported for an account on a date, taken from
+    an approved statement. The tracker's balance for a cash-like account is the
+    latest checkpoint plus settled transactions posted after it, so a skipped
+    month or a mis-matched transfer can't carry forward past the next statement.
+
+    kind: "closing" (statement closing balance on period end) or "opening"
+    (statement opening balance, stored on the day before the period starts).
+    """
+    __tablename__ = "finance_balance_checkpoints"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_id = Column(Integer, nullable=False, index=True)
+    as_of = Column(Date, nullable=False, index=True)
+    kind = Column(String(10), nullable=False, default="closing")
+    balance = Column(Money, nullable=False)              # in the account's currency
+    balance_base = Column(Money, nullable=True)          # statement's own base-currency value, if shown
+    base_currency = Column(String(3), nullable=True)
+    import_id = Column(Integer, nullable=True, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 class FinanceValuation(Base):
     __tablename__ = "finance_valuations"
 

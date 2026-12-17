@@ -59,6 +59,7 @@ class ImportAccount(BaseModel):
     masked_identifier: Optional[str] = None
     statement_closing_balance: Optional[float] = None
     statement_closing_balance_base: Optional[float] = None
+    statement_opening_balance: Optional[float] = None
 
 
 class ImportTransactionIn(BaseModel):

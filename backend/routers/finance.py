@@ -27,7 +27,7 @@ import fx_fetcher
 from auth_utils import require_admin
 from database import get_db
 from finance import constants as C
-from finance import ledger
+from finance import anchors, ledger
 from finance.ledger import CategoryIndex, FxIndex
 from models import (
     FinanceAccount,
@@ -534,6 +534,65 @@ def _with_balances(db: Session, accounts: List[FinanceAccount]) -> List[AccountO
         row.balance, row.pending = bals.get(a.id, (None, None))
         out.append(row)
     return out
+
+
+# ── Statement reconciliation (finance/anchors.py) ───────────────────────────
+
+class ReconcileIn(BaseModel):
+    as_of: date
+
+
+@router.get("/accounts/reconciliation")
+def accounts_reconciliation(_: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Per account: the bank-reported checkpoints, where the tracker's running
+    total disagrees with them, and how long since a value was last confirmed."""
+    today = date.today()
+    out = []
+    for acc in db.query(FinanceAccount).filter(FinanceAccount.is_active == True).order_by(  # noqa: E712
+            FinanceAccount.sort_order, FinanceAccount.id).all():
+        checks = anchors.reconcile(db, acc)
+        last = anchors.last_checked(db, acc)
+        days = (today - last).days if last else None
+        out.append({
+            "account_id": acc.id, "name": acc.name, "currency": acc.currency,
+            "account_type": acc.account_type,
+            "last_checked": last, "days_since_checked": days,
+            "stale": days is None or days > anchors.STALE_DAYS,
+            "checkpoints": checks,
+            "mismatches": sum(1 for c in checks if not c["matches"]),
+        })
+    return out
+
+
+@router.post("/accounts/{account_id}/reconcile", response_model=TransactionOut, status_code=status.HTTP_201_CREATED)
+def reconcile_account(account_id: int, body: ReconcileIn,
+                      _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Add one adjustment so the tracker's running total matches the bank at a
+    checkpoint. The displayed balance already follows the statement; this
+    fixes the history (later checkpoints are then compared from a clean base)."""
+    acc = _get_account(db, account_id)
+    check = next((c for c in anchors.reconcile(db, acc) if c["as_of"] == body.as_of), None)
+    if check is None:
+        raise HTTPException(404, "No statement checkpoint on that date")
+    if check["matches"]:
+        raise HTTPException(400, "Already matches the statement")
+    idx, base = FxIndex(db), ledger.base_currency(db)
+    txn = FinanceTransaction(
+        account_id=acc.id, transaction_date=body.as_of, posting_date=body.as_of,
+        description_raw=f"Statement reconciliation: match the bank's balance of {check['statement']:,.2f} "
+                        f"{acc.currency} on {body.as_of.isoformat()}",
+        transaction_type="adjustment", amount=check["difference"], currency=acc.currency,
+        status="settled", source="manual",
+        notes="Added from the Accounts tab's statement check. Find the missing or doubled "
+              "transaction and replace this if you can.",
+    )
+    ledger.lock_base_amount(txn, idx, base)
+    txn.fingerprint = ledger.fingerprint_for(txn, acc)
+    db.add(txn)
+    db.commit()
+    db.refresh(txn)
+    invalidate_summary_cache()
+    return txn
 
 
 @router.get("/accounts", response_model=List[AccountOut])

@@ -212,6 +212,16 @@ def _seed_finance_categories() -> None:
             seed_default_categories(db)
         get_profile(db)  # make sure the singleton profile row exists
         db.commit()
+        # Statement balances -> checkpoints/valuations for imports approved
+        # before anchors existed. Idempotent, so it simply runs every start.
+        from finance import anchors
+        try:
+            n = anchors.backfill(db)
+            db.commit()
+            logging.getLogger(__name__).info("statement anchors refreshed: %d", n)
+        except Exception:
+            db.rollback()
+            logging.getLogger(__name__).exception("statement anchor backfill failed")
     finally:
         db.close()
 
