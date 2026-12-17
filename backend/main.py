@@ -161,6 +161,9 @@ def _run_migrations() -> None:
         ("finance_profile",      "emergency_fund_opening", "FLOAT"),
         ("finance_profile",      "alert_email",            "VARCHAR"),
         ("finance_profile",      "focus_category_id",      "INTEGER"),
+        # Yearly recurring items (e.g. an annual subscription)
+        ("finance_recurring",    "frequency",              "VARCHAR(10) DEFAULT 'monthly'"),
+        ("finance_recurring",    "month_of_year",          "INTEGER"),
     ]
     for table, col, col_type in migrations:
         try:

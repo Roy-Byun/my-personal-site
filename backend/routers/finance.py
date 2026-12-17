@@ -62,6 +62,7 @@ router = APIRouter(prefix="/finance", tags=["finance"])
 
 ASSET_CLASSES = ("equity", "fixed_income", "cash")
 RECURRING_TYPES = ("expense", "income")
+RECURRING_FREQUENCIES = ("monthly", "yearly")
 # Accounts whose inflows count as "saved" in the savings rate.
 SAVINGS_ACCOUNT_TYPES = ("savings", "investment")
 
@@ -1154,6 +1155,8 @@ class RecurringOut(BaseModel):
     amount: float
     currency: str
     day_of_month: int
+    frequency: str = "monthly"
+    month_of_year: Optional[int] = None
     type: str
     category_id: Optional[int]
     account_id: Optional[int]
@@ -1163,6 +1166,7 @@ class RecurringOut(BaseModel):
     last_run_month: Optional[str]
     note: Optional[str]
     created_at: datetime
+    next_charge_date: Optional[date] = None
     model_config = {"from_attributes": True}
 
 
@@ -1171,6 +1175,8 @@ class RecurringCreate(BaseModel):
     amount: float = Field(gt=0)
     currency: Currency = "SGD"
     day_of_month: int = 1
+    frequency: str = "monthly"
+    month_of_year: Optional[int] = None
     type: str = "expense"
     category_id: Optional[int] = None
     account_id: Optional[int] = None
@@ -1185,6 +1191,8 @@ class RecurringUpdate(BaseModel):
     amount: Optional[float] = Field(default=None, gt=0)
     currency: Optional[Currency] = None
     day_of_month: Optional[int] = None
+    frequency: Optional[str] = None
+    month_of_year: Optional[int] = None
     type: Optional[str] = None
     category_id: Optional[int] = None
     account_id: Optional[int] = None
@@ -1199,6 +1207,10 @@ def _validate_recurring(db: Session, data: dict) -> None:
         raise HTTPException(400, f"type must be one of {RECURRING_TYPES}")
     if data.get("day_of_month") is not None and not (1 <= data["day_of_month"] <= 31):
         raise HTTPException(400, "day_of_month must be between 1 and 31")
+    if data.get("frequency") is not None and data["frequency"] not in RECURRING_FREQUENCIES:
+        raise HTTPException(400, f"frequency must be one of {RECURRING_FREQUENCIES}")
+    if data.get("month_of_year") is not None and not (1 <= data["month_of_year"] <= 12):
+        raise HTTPException(400, "month_of_year must be between 1 and 12")
     if data.get("category_id") is not None and not db.query(FinanceCategory).filter(
         FinanceCategory.id == data["category_id"]
     ).first():
@@ -1217,7 +1229,23 @@ def list_recurring(
     q = db.query(FinanceRecurring)
     if not include_inactive:
         q = q.filter(FinanceRecurring.is_active == True)  # noqa: E712
-    return q.order_by(FinanceRecurring.day_of_month.asc(), FinanceRecurring.label.asc()).all()
+    items = q.order_by(FinanceRecurring.day_of_month.asc(), FinanceRecurring.label.asc()).all()
+    return [_recurring_out(it) for it in items]
+
+
+def _recurring_out(item: FinanceRecurring) -> RecurringOut:
+    out = RecurringOut.model_validate(item)
+    out.next_charge_date = next_recurring_charge(item)
+    return out
+
+
+def _check_frequency(item: FinanceRecurring) -> None:
+    """A yearly item needs the month it is charged in; a monthly one has none."""
+    if (item.frequency or "monthly") == "yearly":
+        if item.month_of_year is None:
+            raise HTTPException(400, "A yearly item needs month_of_year (1-12)")
+    else:
+        item.month_of_year = None
 
 
 @router.post("/recurring", response_model=RecurringOut, status_code=status.HTTP_201_CREATED)
@@ -1226,11 +1254,12 @@ def create_recurring(
 ):
     _validate_recurring(db, body.model_dump())
     item = FinanceRecurring(**body.model_dump())
+    _check_frequency(item)
     db.add(item)
     db.commit()
     db.refresh(item)
     invalidate_summary_cache()
-    return item
+    return _recurring_out(item)
 
 
 @router.put("/recurring/{recurring_id}", response_model=RecurringOut)
@@ -1245,10 +1274,11 @@ def update_recurring(
     _validate_recurring(db, data)
     for field, val in data.items():
         setattr(item, field, val)
+    _check_frequency(item)
     db.commit()
     db.refresh(item)
     invalidate_summary_cache()
-    return item
+    return _recurring_out(item)
 
 
 @router.delete("/recurring/{recurring_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -1317,6 +1347,43 @@ def _month_range(year: int, month: int) -> tuple[date, date]:
 
 def _clamp_day(year: int, month: int, day: int) -> int:
     return min(day, calendar.monthrange(year, month)[1])
+
+
+def _recurring_due_this_month(item: FinanceRecurring, year: int, month: int) -> bool:
+    """Monthly items are charged every month; yearly ones only in their month."""
+    if (item.frequency or "monthly") == "yearly":
+        return item.month_of_year == month
+    return True
+
+
+def next_recurring_charge(item: FinanceRecurring, today: Optional[date] = None) -> Optional[date]:
+    """The next date this item will create a transaction, or None (inactive,
+    ended, or a yearly item with no month set). A charge already made this
+    period, or whose day has passed, moves to the next period."""
+    if not item.is_active:
+        return None
+    today = today or date.today()
+    yearly = (item.frequency or "monthly") == "yearly"
+    if yearly and not item.month_of_year:
+        return None
+    y, m = today.year, (item.month_of_year if yearly else today.month)
+    for _ in range(60):   # at most 5 years ahead (start_date far in the future)
+        charge = date(y, m, _clamp_day(y, m, item.day_of_month))
+        ran = item.last_run_month == f"{y:04d}-{m:02d}"
+        if charge >= today and not ran and not (item.start_date and charge < item.start_date):
+            if item.end_date and charge > item.end_date:
+                return None
+            return charge
+        if yearly:
+            y += 1
+        else:
+            y, m = (y + (m == 12), (m % 12) + 1)
+    return None
+
+
+def recurring_monthly_amount(item: FinanceRecurring) -> float:
+    """What the item costs per month on average (a yearly charge spread over 12)."""
+    return abs(item.amount) / (12.0 if (item.frequency or "monthly") == "yearly" else 1.0)
 
 
 def _settled_between(db: Session, start: date, end: date) -> List[FinanceTransaction]:
@@ -1439,6 +1506,8 @@ def materialise_recurring(db: Session, today: Optional[date] = None) -> int:
         if item.start_date and item.start_date > today:
             continue
         if item.end_date and item.end_date < today:
+            continue
+        if not _recurring_due_this_month(item, today.year, today.month):
             continue
         charge_day = _clamp_day(today.year, today.month, item.day_of_month)
         if today.day < charge_day:
@@ -1633,7 +1702,8 @@ def _focus_block(profile, cats, cidx: CategoryIndex, m_txns, rec_items, idx: FxI
         if it.type == "expense":
             top = cidx.top(it.category_id)
             if top is not None:
-                recurring_by_cat[top.id] += idx.to_base(it.amount, it.currency, base_ccy) or 0.0
+                recurring_by_cat[top.id] += idx.to_base(
+                    recurring_monthly_amount(it), it.currency, base_ccy) or 0.0
     reserved, reserved_rows = 0.0, []
     for c in cats:
         if c.parent_id is not None or c.id == focus.id or not c.is_active \
@@ -1981,17 +2051,13 @@ def summary(
     recurring_rows = []
     recurring_total_base = 0.0
     for it in rec_items:
-        monthly_base = idx.to_base(it.amount, it.currency, base_ccy)
-        day = _clamp_day(today.year, today.month, it.day_of_month)
-        if today.day <= day:
-            nxt = date(today.year, today.month, day)
-        else:
-            ny, nm = (today.year + (today.month == 12), (today.month % 12) + 1)
-            nxt = date(ny, nm, _clamp_day(ny, nm, it.day_of_month))
+        monthly_base = idx.to_base(recurring_monthly_amount(it), it.currency, base_ccy)
+        nxt = next_recurring_charge(it, today)
         recurring_rows.append({
             "id": it.id, "label": it.label, "amount": it.amount, "currency": it.currency,
             "type": it.type, "day_of_month": it.day_of_month,
-            "next_charge_date": nxt.isoformat(),
+            "frequency": it.frequency or "monthly", "month_of_year": it.month_of_year,
+            "next_charge_date": nxt.isoformat() if nxt else None,
             "monthly_base": round(monthly_base, 2) if monthly_base is not None else None,
         })
         if it.type == "expense" and monthly_base:

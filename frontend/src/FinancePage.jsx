@@ -773,13 +773,16 @@ const InvestmentsTab = ({ accounts }) => {
 // ── Recurring tab (subscriptions / fixed costs) ──────────────────────────────
 
 const RECURRING_TYPES = [["expense", "Expense"], ["income", "Income"]];
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 const RecurringModal = ({ initial, accounts, categories, onClose, onSaved }) => {
   const isEdit = !!initial;
   const [f, setF] = useState(initial ?? {
     label: "", amount: "", currency: "SGD", day_of_month: 1, type: "expense",
+    frequency: "monthly", month_of_year: "",
     category_id: "", account_id: "", start_date: "", end_date: "", note: "", is_active: true,
   });
+  const yearly = f.frequency === "yearly";
   const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
   const ch = (e) => {
     const { name, value, type, checked } = e.target;
@@ -790,6 +793,8 @@ const RecurringModal = ({ initial, accounts, categories, onClose, onSaved }) => 
     const payload = {
       label: f.label, amount: Number(f.amount), currency: f.currency,
       day_of_month: Number(f.day_of_month) || 1, type: f.type,
+      frequency: f.frequency || "monthly",
+      month_of_year: yearly && f.month_of_year !== "" && f.month_of_year != null ? Number(f.month_of_year) : null,
       category_id: f.category_id === "" ? null : Number(f.category_id),
       account_id: f.account_id === "" ? null : Number(f.account_id),
       start_date: f.start_date || null, end_date: f.end_date || null,
@@ -812,6 +817,20 @@ const RecurringModal = ({ initial, accounts, categories, onClose, onSaved }) => 
               {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
             </select>
           </Field>
+          <Field label="Repeats">
+            <select name="frequency" value={f.frequency || "monthly"} onChange={ch} className={inputCls}>
+              <option value="monthly">Every month</option>
+              <option value="yearly">Every year</option>
+            </select>
+          </Field>
+          {yearly ? (
+            <Field label="Month">
+              <select name="month_of_year" required value={f.month_of_year ?? ""} onChange={ch} className={inputCls}>
+                <option value="">— pick —</option>
+                {MONTH_NAMES.map((n, i) => <option key={n} value={i + 1}>{n}</option>)}
+              </select>
+            </Field>
+          ) : <div />}
           <Field label="Day of month"><input name="day_of_month" type="number" min="1" max="31" value={f.day_of_month} onChange={ch} className={inputCls} /></Field>
           <Field label="Type">
             <select name="type" value={f.type} onChange={ch} className={inputCls}>
@@ -869,20 +888,9 @@ const RecurringTab = ({ accounts, categories, reloadAll }) => {
     try { const r = await api("/recurring/run", { method: "POST" }); setMsg(`Added ${r.created} transaction(s).`); reloadAll(); }
     catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
-  const nextCharge = (r) => {
-    const now = new Date();
-    const dim = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-    const day = Math.min(r.day_of_month, dim);
-    let y = now.getFullYear(), m = now.getMonth(), dd = day;
-    if (day < now.getDate()) {
-      // Next month, clamped to its length (e.g. day 31 → 30 Nov).
-      m += 1;
-      if (m === 12) { m = 0; y += 1; }
-      dd = Math.min(r.day_of_month, new Date(y, m + 1, 0).getDate());
-    }
-    // Format in local time — toISOString() would shift to UTC and show the day before.
-    return `${y}-${String(m + 1).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
-  };
+  const when = (r) => (r.frequency === "yearly"
+    ? `${r.day_of_month} ${MONTH_NAMES[(r.month_of_year || 1) - 1]} · yearly`
+    : `${r.day_of_month}`);
 
   return (
     <div>
@@ -898,7 +906,7 @@ const RecurringTab = ({ accounts, categories, reloadAll }) => {
           </button>
         </div>
       </div>
-      <p className="text-xs text-slate-400 mb-4">Each active item auto-creates a settled transaction on its day of the month. Running is also automatic; &ldquo;Run now&rdquo; catches up items due today.</p>
+      <p className="text-xs text-slate-400 mb-4">Each active item auto-creates a settled transaction on its day (every month, or once a year for yearly items). When the bank statement is imported, the real charge replaces it. Running is also automatic; &ldquo;Run now&rdquo; catches up items due today.</p>
       {err && <p className="mb-3 text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{err}</p>}
       {msg && <p className="mb-3 text-sm text-emerald-600 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">{msg}</p>}
       <div className="overflow-x-auto bg-white rounded-2xl border border-slate-200 shadow-sm">
@@ -917,10 +925,10 @@ const RecurringTab = ({ accounts, categories, reloadAll }) => {
                 <td className="px-4 py-3 font-semibold text-slate-700">{r.label}
                   {r.type === "income" && <span className="ml-1 text-[10px] font-bold text-emerald-600 uppercase">income</span>}</td>
                 <td className="px-4 py-3 text-right">{fmtMoney(r.amount, r.currency)}</td>
-                <td className="px-4 py-3 text-slate-600">{r.day_of_month}</td>
+                <td className="px-4 py-3 text-slate-600 whitespace-nowrap">{when(r)}</td>
                 <td className="px-4 py-3 text-slate-500">{catName[r.category_id] || "—"}</td>
                 <td className="px-4 py-3 text-slate-500">{accName[r.account_id] || "—"}</td>
-                <td className="px-4 py-3 text-slate-500 whitespace-nowrap">{r.is_active ? nextCharge(r) : "—"}</td>
+                <td className="px-4 py-3 text-slate-500 whitespace-nowrap">{r.next_charge_date || "—"}</td>
                 <td className="px-4 py-3 text-right whitespace-nowrap">
                   <button onClick={() => setModal(r)} className="p-1.5 text-slate-400 hover:text-indigo-600"><Pencil className="w-4 h-4" /></button>
                   <button onClick={() => setDel(r)} className="p-1.5 text-slate-400 hover:text-red-500"><Trash2 className="w-4 h-4" /></button>

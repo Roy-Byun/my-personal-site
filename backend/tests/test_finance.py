@@ -185,6 +185,81 @@ def finance_db():
     return SessionLocal()
 
 
+def test_yearly_recurring_needs_a_month(client):
+    r = client.post("/finance/recurring", json={
+        "label": "Claude Pro", "amount": 200, "currency": "USD", "frequency": "yearly"})
+    assert r.status_code == 400
+    r = client.post("/finance/recurring", json={
+        "label": "X", "amount": 1, "frequency": "weekly"})
+    assert r.status_code == 400
+    r = client.post("/finance/recurring", json={
+        "label": "X", "amount": 1, "frequency": "yearly", "month_of_year": 13})
+    assert r.status_code == 400
+
+
+def test_yearly_recurring_charges_only_in_its_month(client):
+    _acct(client, name="DBS")
+    r = client.post("/finance/recurring", json={
+        "label": "Claude Pro", "amount": 216, "currency": "USD", "day_of_month": 20,
+        "frequency": "yearly", "month_of_year": 6, "account_id": 1})
+    assert r.status_code == 201, r.text
+    item = r.json()
+    assert item["frequency"] == "yearly" and item["month_of_year"] == 6
+    # Not due in other months, even after its day.
+    assert finance.materialise_recurring(finance_db(), date(2026, 12, 25)) == 0
+    assert finance.materialise_recurring(finance_db(), date(2027, 6, 19)) == 0
+    # Due on its day in June, once.
+    assert finance.materialise_recurring(finance_db(), date(2027, 6, 20)) == 1
+    assert finance.materialise_recurring(finance_db(), date(2027, 6, 28)) == 0
+    txns = client.get("/finance/transactions").json()
+    assert [(t["transaction_date"], t["amount"]) for t in txns] == [("2027-06-20", -216)]
+    # And again the next June.
+    assert finance.materialise_recurring(finance_db(), date(2028, 6, 20)) == 1
+
+
+def test_next_recurring_charge():
+    from models import FinanceRecurring
+    nxt = finance.next_recurring_charge
+    monthly = FinanceRecurring(label="m", amount=1, day_of_month=31, frequency="monthly", is_active=True)
+    assert nxt(monthly, date(2026, 11, 5)) == date(2026, 11, 30)     # clamped to month length
+    assert nxt(monthly, date(2026, 12, 31)) == date(2026, 12, 31)
+    monthly.last_run_month = "2026-12"                                # already charged this month
+    assert nxt(monthly, date(2026, 12, 31)) == date(2027, 1, 31)
+    yearly = FinanceRecurring(label="y", amount=1, day_of_month=20, frequency="yearly",
+                              month_of_year=6, is_active=True)
+    assert nxt(yearly, date(2026, 12, 17)) == date(2027, 6, 20)
+    assert nxt(yearly, date(2027, 6, 20)) == date(2027, 6, 20)
+    assert nxt(yearly, date(2027, 6, 21)) == date(2028, 6, 20)
+    yearly.end_date = date(2027, 12, 31)
+    assert nxt(yearly, date(2027, 6, 21)) is None
+    monthly.is_active = False
+    assert nxt(monthly, date(2026, 12, 1)) is None
+
+
+def test_switching_to_monthly_clears_month(client):
+    r = client.post("/finance/recurring", json={
+        "label": "Claude Pro", "amount": 216, "currency": "USD",
+        "frequency": "yearly", "month_of_year": 6}).json()
+    r = client.put(f"/finance/recurring/{r['id']}", json={"frequency": "monthly"}).json()
+    assert r["frequency"] == "monthly" and r["month_of_year"] is None
+    # Switching back to yearly without a month is refused.
+    assert client.put(f"/finance/recurring/{r['id']}", json={"frequency": "yearly"}).status_code == 400
+
+
+def test_yearly_recurring_counts_one_twelfth_per_month(client):
+    _acct(client, name="DBS")
+    client.post("/finance/recurring", json={
+        "label": "Annual", "amount": 120, "day_of_month": 1,
+        "frequency": "yearly", "month_of_year": 6, "account_id": 1})
+    client.post("/finance/recurring", json={
+        "label": "Monthly", "amount": 10, "day_of_month": 1, "account_id": 1})
+    rec = client.get("/finance/summary").json()["recurring"]
+    assert rec["recurring_total_base"] == 20
+    annual = next(i for i in rec["items"] if i["label"] == "Annual")
+    assert annual["frequency"] == "yearly" and annual["monthly_base"] == 10
+    assert annual["next_charge_date"].endswith("-06-01")
+
+
 # ── Import pipeline ──────────────────────────────────────────────────────────
 
 PAYLOAD = {
