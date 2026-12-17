@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Wallet, Target, TrendingUp, PiggyBank, AlertTriangle, RefreshCw, Info,
-  ShieldCheck, CalendarClock, Repeat, FileUp, Wallet2, CheckCircle2, Gamepad2, X, ChevronRight,
+  ShieldCheck, CalendarClock, Repeat, FileUp, Wallet2, CheckCircle2, Gamepad2, X, ChevronRight, ChevronLeft,
 } from "lucide-react";
 import {
   ResponsiveContainer, PieChart, Pie, Cell, Tooltip, Legend,
@@ -258,6 +258,57 @@ const AllowanceCard = ({ al, base }) => {
   );
 };
 
+// ── Month switcher for the per-month cards ───────────────────────────────────
+// Spending only arrives with a bank statement, so the current month is mostly
+// empty until the next one is imported. The cards open on the latest month a
+// statement covers; the arrows step through every month with data.
+
+const longMonth = (ym) => new Date(`${ym}-01T00:00:00`).toLocaleString(undefined, { month: "long", year: "numeric" });
+
+const MonthSwitcher = ({ mv, onChange, onOpenImport }) => {
+  const months = mv.months || [];
+  const i = months.indexOf(mv.month);
+  const prev = i > 0 ? months[i - 1] : null;
+  const next = i >= 0 && i < months.length - 1 ? months[i + 1] : null;
+  const latest = mv.latest_statement_month;
+  const arrow = "p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-30 disabled:hover:bg-transparent";
+  let note = null;
+  if (!mv.statement.imported) {
+    note = (
+      <span className="flex items-center gap-1.5 text-amber-700">
+        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+        No statement imported for {longMonth(mv.month)} yet
+        {mv.only_recurring ? " — only recurring items are shown" : " — figures are incomplete"}.
+        {onOpenImport && mv.is_current === false && (
+          <button type="button" onClick={onOpenImport} className="font-semibold underline hover:text-amber-900">Import it</button>
+        )}
+      </span>
+    );
+  } else {
+    note = <span className="text-slate-400">From {mv.statement.institutions.join(" & ")} statement{mv.statement.institutions.length > 1 ? "s" : ""}</span>;
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 bg-white rounded-2xl border border-slate-200 shadow-sm px-4 py-2.5">
+      <div className="flex items-center gap-1">
+        <button type="button" className={arrow} disabled={!prev} onClick={() => onChange(prev)} aria-label="Previous month">
+          <ChevronLeft className="w-4 h-4" />
+        </button>
+        <span className="text-sm font-bold text-slate-700 w-36 text-center">{longMonth(mv.month)}</span>
+        <button type="button" className={arrow} disabled={!next} onClick={() => onChange(next)} aria-label="Next month">
+          <ChevronRight className="w-4 h-4" />
+        </button>
+      </div>
+      <div className="text-xs flex-1 min-w-0">{note}</div>
+      {latest && latest !== mv.month && (
+        <button type="button" onClick={() => onChange(latest)}
+          className="text-xs font-semibold text-indigo-600 hover:text-indigo-800">
+          Latest statement ({monthLabel(latest)})
+        </button>
+      )}
+    </div>
+  );
+};
+
 // ── dashboard ────────────────────────────────────────────────────────────────
 
 const FinanceDashboard = ({ refreshTick = 0, onOpenImport }) => {
@@ -270,6 +321,18 @@ const FinanceDashboard = ({ refreshTick = 0, onOpenImport }) => {
   const [categories, setCategories] = useState([]);
   const [drill, setDrill] = useState(null);             // {category_id, category, uncategorised}
   const [reminderHidden, setReminderHidden] = useState(false);
+  const [viewMonth, setViewMonth] = useState(null);     // null → server picks the latest statement month
+  const [mv, setMv] = useState(null);                   // /month-view payload for the per-month cards
+
+  useEffect(() => {
+    let alive = true;
+    const qs = viewMonth ? `?month=${viewMonth}` : "";
+    fetch(`/api/finance/month-view${qs}`, { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (alive) setMv(d); })
+      .catch(() => { if (alive) setMv(null); });
+    return () => { alive = false; };
+  }, [viewMonth, summary]);   // summary reloads after any data change
 
   const load = useCallback(async () => {
     setError("");
@@ -368,7 +431,11 @@ const FinanceDashboard = ({ refreshTick = 0, onOpenImport }) => {
   const ef = summary.emergency_fund || {};
   const proj = summary.projection || {};
   const rec = summary.recurring || { items: [], recurring_total_base: 0 };
-  const budgets = summary.budgets || [];
+  // Per-month cards follow the month switcher; fall back to this month's figures.
+  const budgets = (mv ? mv.budgets : summary.budgets) || [];
+  const topSpending = (mv ? mv.top_spending : summary.top_spending) || [];
+  const topIncome = (mv ? mv.top_income : summary.top_income) || [];
+  const cardMonth = mv ? monthLabel(mv.month) : "this month";
   const reminder = summary.reminder || { active: false };
   const goalProgress = goal?.completion_percent != null
     ? [{ name: "progress", value: Math.min(100, goal.completion_percent), fill: "#6366f1" }]
@@ -502,9 +569,11 @@ const FinanceDashboard = ({ refreshTick = 0, onOpenImport }) => {
         </ChartCard>
       </div>
 
+      {mv && <MonthSwitcher mv={mv} onChange={setViewMonth} onOpenImport={onOpenImport} />}
+
       {/* Budgets + top spending */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <ChartCard title="Budgets this month" hint={`in ${base}`}>
+        <ChartCard title={`Budgets · ${cardMonth}`} hint={`in ${base}`}>
           {budgets.length === 0 ? (
             <div className="h-[220px] flex items-center justify-center text-sm text-slate-400 text-center px-6">
               Set a monthly budget on a category in the Budget &amp; Categories tab.
@@ -534,13 +603,13 @@ const FinanceDashboard = ({ refreshTick = 0, onOpenImport }) => {
           )}
         </ChartCard>
 
-        <ChartCard title="Top spending this month" hint={`in ${base} · click for details`}>
-          {(summary.top_spending || []).length === 0 ? (
+        <ChartCard title={`Top spending · ${cardMonth}`} hint={`in ${base} · click for details`}>
+          {topSpending.length === 0 ? (
             <div className="h-[220px] flex items-center justify-center text-sm text-slate-400">No spending logged yet.</div>
           ) : (
             <div className="space-y-2.5">
-              {summary.top_spending.map((row, i) => {
-                const max = summary.top_spending[0].amount_base || 1;
+              {topSpending.map((row, i) => {
+                const max = topSpending[0].amount_base || 1;
                 return (
                   <button key={row.category} type="button" onClick={() => setDrill(row)}
                     className="block w-full text-left rounded-lg -mx-1 px-1 py-0.5 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500">
@@ -561,12 +630,12 @@ const FinanceDashboard = ({ refreshTick = 0, onOpenImport }) => {
 
       {/* Top income + recurring list */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <ChartCard title="Top income this month" hint={`in ${base}`}>
-          {(summary.top_income || []).length === 0 ? (
+        <ChartCard title={`Top income · ${cardMonth}`} hint={`in ${base}`}>
+          {topIncome.length === 0 ? (
             <div className="h-[120px] flex items-center justify-center text-sm text-slate-400">No income logged yet.</div>
           ) : (
             <ul className="divide-y divide-slate-100">
-              {summary.top_income.map((r) => (
+              {topIncome.map((r) => (
                 <li key={r.category}>
                   <button type="button" onClick={() => setDrill(r)}
                     className="w-full flex justify-between py-2 text-sm rounded-lg -mx-1 px-1 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500">
@@ -705,7 +774,7 @@ const FinanceDashboard = ({ refreshTick = 0, onOpenImport }) => {
       )}
 
       {drill && (
-        <DrillDownPanel target={drill} month={thisMonth} categories={categories} accounts={accounts}
+        <DrillDownPanel target={drill} month={mv ? mv.month : thisMonth} categories={categories} accounts={accounts}
           base={base} onClose={() => setDrill(null)} onChanged={load} />
       )}
 

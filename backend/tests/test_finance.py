@@ -847,3 +847,54 @@ def test_consolidated_statement_ticks_every_listed_account(client):
 def test_prompt_asks_for_every_account_in_the_statement(client):
     prompt = client.get("/finance/imports/prompt").json()["prompt"]
     assert "List EVERY account the statement shows" in prompt
+
+
+# ── Dashboard month view ─────────────────────────────────────────────────────
+
+def _prev_month(d):
+    return (d.replace(day=1) - __import__("datetime").timedelta(days=1)).replace(day=1)
+
+
+def test_month_view_opens_on_latest_statement_month(client):
+    from database import SessionLocal
+    from models import FinanceStatementImport, FinanceTransaction
+    acc = _acct(client, name="Bank")
+    transport = _cat_id(client, "Transport")
+    last = _prev_month(TODAY)
+    end_of_last = THIS_MONTH - __import__("datetime").timedelta(days=1)
+    db = SessionLocal()
+    db.add(FinanceStatementImport(schema_version="1", institution="DBS", period_start=last,
+                                  period_end=end_of_last, status="completed"))
+    db.add(FinanceTransaction(account_id=acc["id"], transaction_date=last.replace(day=5),
+                              description_raw="MRT", transaction_type="expense", amount=-12.5,
+                              currency="SGD", amount_base=-12.5, base_currency="SGD",
+                              category_id=transport, status="settled", source="import"))
+    db.add(FinanceTransaction(account_id=acc["id"], transaction_date=THIS_MONTH,
+                              description_raw="Sub", transaction_type="expense", amount=-3,
+                              currency="SGD", amount_base=-3, base_currency="SGD",
+                              status="settled", source="recurring"))
+    db.commit()
+    db.close()
+
+    mv = client.get("/finance/month-view").json()
+    last_key = f"{last.year:04d}-{last.month:02d}"
+    this_key = f"{TODAY.year:04d}-{TODAY.month:02d}"
+    assert mv["month"] == last_key
+    assert mv["latest_statement_month"] == last_key
+    assert mv["statement"] == {"imported": True, "institutions": ["DBS"]}
+    assert mv["top_spending"][0] == {"category_id": _cat_id(client, "Transport"), "category": "Transport",
+                                     "amount_base": 12.5, "uncategorised": False}
+    assert mv["months"][-2:] == [last_key, this_key]
+
+    cur = client.get(f"/finance/month-view?month={this_key}").json()
+    assert cur["is_current"] and not cur["statement"]["imported"]
+    assert cur["only_recurring"] is True
+
+    assert client.get("/finance/month-view?month=2026-13").status_code == 400
+
+
+def test_month_view_without_statements_uses_current_month(client):
+    mv = client.get("/finance/month-view").json()
+    assert mv["month"] == f"{TODAY.year:04d}-{TODAY.month:02d}"
+    assert mv["latest_statement_month"] is None
+    assert mv["months"] == [mv["month"]]
