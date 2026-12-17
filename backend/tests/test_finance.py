@@ -749,3 +749,26 @@ def test_unwritable_folder_still_imports(client, tmp_path, monkeypatch):
     assert r.status_code == 201
     assert r.json()["original_file"] is None and "could not be saved" in r.json()["archive_error"]
     assert client.get(f"/finance/imports/{r.json()['id']}/original").status_code == 404
+
+
+def test_consolidated_statement_ticks_every_listed_account(client):
+    # One DBS consolidated statement: savings with activity, plus a fixed
+    # deposit and a multi-currency account with no transactions this month.
+    p = copy.deepcopy(PAYLOAD)
+    p["accounts"] += [
+        {"external_account_ref": "dbs_fd", "account_name": "DBS Fixed Deposit",
+         "account_type": "savings", "currency": "SGD", "statement_closing_balance": 20000},
+        {"external_account_ref": "dbs_mca", "account_name": "DBS Multi-Currency",
+         "account_type": "cash", "currency": "USD"},
+    ]
+    iid = client.post("/finance/imports", content=json.dumps(p)).json()["id"]
+    client.post(f"/finance/imports/{iid}/accounts")
+    rows = {r["ref"]: r for r in client.get("/finance/imports/coverage", params={"year": 2026}).json()["accounts"]}
+    for ref in ("dbs", "robo", "dbs_fd", "dbs_mca"):
+        sep = rows[ref]["months"][8]
+        assert sep["state"] == "review" and sep["imports"][0]["id"] == iid, ref
+
+
+def test_prompt_asks_for_every_account_in_the_statement(client):
+    prompt = client.get("/finance/imports/prompt").json()["prompt"]
+    assert "List EVERY account the statement shows" in prompt

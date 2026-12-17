@@ -361,6 +361,7 @@ Rules:
 6. Set confidence 0–1 per row; set needs_review=true for anything ambiguous.
 7. Put statement-level problems (parse issues, balance mismatch, unclear rows) in warnings[].
 8. Fill accounts[].statement_closing_balance when the statement shows it — it is used to check the import.
+9. List EVERY account the statement shows in accounts[], including accounts with no transactions this period (e.g. a fixed deposit in a consolidated statement). That is how the tracker knows this month's statement for that account is in.
 
 My accounts (external_ref: name):
 {chr(10).join(acc_lines)}
