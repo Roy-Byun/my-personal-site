@@ -6,9 +6,11 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from auth_utils import get_current_user, hash_password, require_admin
+from auth_utils import get_current_user, hash_password, is_last_active_admin, require_admin
 
 _USERNAME_RE = re.compile(r'^[a-zA-Z0-9._\-@]{3,30}$')
+
+USER_ROLES = ("admin", "user")
 
 SUSPEND_DURATIONS = {
     "1d": 1, "7d": 7, "30d": 30, "90d": 90, "365d": 365, "permanent": None,
@@ -161,6 +163,8 @@ def create_user(
 
     if not _USERNAME_RE.match(body.username):
         raise HTTPException(400, "Username: 3-30 characters, letters/numbers and . _ - @ only.")
+    if body.role not in USER_ROLES:
+        raise HTTPException(400, f"role must be one of {USER_ROLES}")
     user = User(username=body.username)
     _apply_fields(user, body)
     db.add(user)
@@ -179,6 +183,12 @@ def update_user(
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+
+    if body.role is not None:
+        if body.role not in USER_ROLES:
+            raise HTTPException(400, f"role must be one of {USER_ROLES}")
+        if body.role != "admin" and is_last_active_admin(db, user):
+            raise HTTPException(400, "This is the only admin — make someone else an admin first.")
 
     if body.email is not None:
         conflict = (

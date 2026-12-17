@@ -441,9 +441,12 @@ const FinanceDashboard = ({ refreshTick = 0, onOpenImport }) => {
             nw.liabilities_base ? ` · after ${fmtMoney(nw.liabilities_base, base)} owed` : ""}`} />
         <KpiCard icon={ShieldCheck} label="Emergency Fund" accent="text-emerald-600"
           value={fmtMoney(ef.balance_base, base)}
-          sub={ef.monthly_target_base != null
-            ? `Target ~${fmtMoney(ef.monthly_target_base, base)}/mo · this month ${fmtMoney(ef.this_month_projected_base, base)}`
-            : ""} />
+          sub={ef.monthly_target_base == null ? ""
+            : ef.monthly_target_base >= 0
+              ? `Target ~${fmtMoney(ef.monthly_target_base, base)}/mo · this month ${fmtMoney(ef.this_month_projected_base, base)}`
+              // income − tax − investing − recurring − allowance is below zero:
+              // the plan leaves nothing to put aside, so say that plainly.
+              : `Plan leaves nothing to save (${fmtMoney(-ef.monthly_target_base, base)}/mo over) · this month ${fmtMoney(ef.this_month_projected_base, base)}`} />
         <KpiCard icon={TrendingUp} label="Projected Net Worth" accent="text-sky-600"
           value={fmtMoney(proj.projected_net_worth_base, base)}
           sub={proj.as_of ? `by ${proj.as_of} · ${fmtMoney(proj.monthly_delta_base, base)}/mo` : ""} />

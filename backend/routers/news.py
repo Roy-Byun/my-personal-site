@@ -263,6 +263,15 @@ def delete_archived(
 
 # ── Admin: sources CRUD ────────────────────────────────────────────────────
 
+def _clean_source(data: dict) -> dict:
+    """Trim text fields; a blank query/URL means "none" (the fetcher then
+    falls back to top headlines) rather than searching for a space."""
+    for key in ("query", "rss_url", "category_override"):
+        if isinstance(data.get(key), str):
+            data[key] = data[key].strip() or None
+    return data
+
+
 @router.get("/sources", response_model=List[SourceOut])
 def list_sources(
     _: User = Depends(require_admin),
@@ -279,7 +288,7 @@ def create_source(
 ):
     if body.source_type not in ("newsapi", "gnews", "rss", "serpapi"):
         raise HTTPException(400, "source_type must be newsapi, gnews, rss, or serpapi")
-    source = NewsSource(**body.model_dump())
+    source = NewsSource(**_clean_source(body.model_dump()))
     db.add(source)
     db.commit()
     db.refresh(source)
@@ -296,7 +305,7 @@ def update_source(
     source = db.query(NewsSource).filter(NewsSource.id == source_id).first()
     if not source:
         raise HTTPException(404, "Source not found")
-    for field, val in body.model_dump(exclude_none=True).items():
+    for field, val in _clean_source(body.model_dump(exclude_none=True)).items():
         setattr(source, field, val)
     db.commit()
     db.refresh(source)

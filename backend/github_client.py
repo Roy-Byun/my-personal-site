@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from datetime import datetime
 from typing import Optional
 
@@ -31,8 +32,25 @@ def _parse_dt(value: Optional[str]) -> Optional[datetime]:
         return None
 
 
+def normalize_repo(value: Optional[str]) -> Optional[str]:
+    """'owner/repo' from whatever was typed: a full GitHub URL, a clone URL,
+    'github.com/owner/repo', with or without .git or a trailing slash."""
+    if not value:
+        return value
+    v = value.strip()
+    v = re.sub(r"^(?:https?://)?(?:www\.)?github\.com[/:]", "", v, flags=re.IGNORECASE)
+    v = re.sub(r"^git@github\.com:", "", v, flags=re.IGNORECASE)
+    v = v.split("?")[0].split("#")[0].strip("/")
+    if v.endswith(".git"):
+        v = v[:-4]
+    parts = [p for p in v.split("/") if p]
+    return "/".join(parts[:2]) if len(parts) >= 2 else v
+
+
 def fetch_repo_metadata(repo_full_name: str) -> dict:
-    """repo_full_name = 'owner/repo'. Always returns a dict; check '_error' for failure."""
+    """repo_full_name = 'owner/repo' (a full GitHub URL also works).
+    Always returns a dict; check '_error' for failure."""
+    repo_full_name = normalize_repo(repo_full_name)
     try:
         resp = requests.get(f"{GITHUB_API}/repos/{repo_full_name}", headers=_headers(), timeout=10)
         if resp.status_code == 404:

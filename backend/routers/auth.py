@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from auth_utils import (
-    create_access_token, get_current_user, hash_password, verify_password,
+    create_access_token, get_current_user, hash_password, is_last_active_admin, verify_password,
 )
 import rate_limit
 from database import get_db
@@ -210,6 +210,8 @@ def deactivate(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if is_last_active_admin(db, current_user):
+        raise HTTPException(400, "You are the only admin — make someone else an admin before deactivating your account.")
     current_user.is_active = False
     current_user.deactivated_at = datetime.utcnow()
     db.commit()

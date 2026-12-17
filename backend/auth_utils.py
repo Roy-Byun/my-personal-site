@@ -98,3 +98,16 @@ def require_admin(current_user: User = Depends(get_current_user)) -> User:
             detail="Admin access required",
         )
     return current_user
+
+
+def is_last_active_admin(db, user) -> bool:
+    """True if `user` is the only active, unsuspended admin left — removing
+    their admin rights or deactivating them would lock everyone out."""
+    from models import User
+    if user.role != "admin":
+        return False
+    others = db.query(User).filter(
+        User.role == "admin", User.id != user.id,
+        User.is_active == True,  # noqa: E712
+    ).all()
+    return not any(not getattr(u, "is_suspended", False) for u in others)

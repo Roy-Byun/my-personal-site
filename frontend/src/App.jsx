@@ -76,6 +76,33 @@ export const PAGE_LABELS = {
   "news-admin":    "News Management",
 };
 
+// Where each page sits under Home, for the breadcrumb.
+const PAGE_PARENT = {
+  "family-tree":    "family",
+  "project-detail": "projects",
+  "task-tracking":  "projects",
+};
+
+function pageTrail(page) {
+  if (!page || page === "home") return ["home"];
+  const trail = [page];
+  for (let p = PAGE_PARENT[page]; p; p = PAGE_PARENT[p]) trail.unshift(p);
+  return ["home", ...trail];
+}
+
+function pageHash(page, projectId) {
+  if (page === "home") return "#/";
+  return page === "project-detail" && projectId != null ? `#/${page}/${projectId}` : `#/${page}`;
+}
+
+function parseHash() {
+  const [page, id] = window.location.hash.replace(/^#\/?/, "").split("/");
+  const known = page && (page in PAGE_LABELS || page === "login" || page === "register");
+  const projectId = page === "project-detail" && id && /^\d+$/.test(id) ? Number(id) : null;
+  if (!known || (page === "project-detail" && projectId == null)) return { page: "home", projectId: null };
+  return { page, projectId };
+}
+
 // ── Page banner (dark) ───────────────────────────────────────────────────────
 
 function PageBanner({ currentPage }) {
@@ -323,25 +350,34 @@ const Footer = () => (
 function AppInner() {
   const { user, loading, logout } = useAuth();
 
-  // Navigation history stack
-  const [pageHistory, setPageHistory] = useState(["home"]);
+  // The breadcrumb is where a page sits (Home › Projects › Task Tracking),
+  // not the order pages were visited. The page is mirrored in the URL hash so
+  // the browser's Back/Forward and a page refresh keep you where you were.
+  const initial = parseHash();
+  const [pageHistory, setPageHistory] = useState(() => pageTrail(initial.page));
   const currentPage = pageHistory[pageHistory.length - 1];
-  const [selectedProjectId, setSelectedProjectId] = useState(null);
+  const [selectedProjectId, setSelectedProjectId] = useState(initial.projectId);
 
-  function navigate(page) {
-    setPageHistory(h => {
-      if (page === "home") return ["home"];
-      if (h[h.length - 1] === page) return h;
-      // If page already exists earlier in history, slice back to it
-      const existing = h.lastIndexOf(page);
-      if (existing !== -1) return h.slice(0, existing + 1);
-      return [...h, page];
-    });
+  function navigate(page, projectId) {
+    const pid = page === "project-detail" ? (projectId ?? selectedProjectId) : null;
+    setPageHistory(pageTrail(page));
+    const hash = pageHash(page, pid);
+    if (window.location.hash !== hash) window.history.pushState({ page, pid }, "", hash);
   }
 
   function navigateToIndex(index) {
-    setPageHistory(h => h.slice(0, index + 1));
+    navigate(pageHistory[index] ?? "home");
   }
+
+  useEffect(() => {
+    const onPop = () => {
+      const { page, projectId } = parseHash();
+      if (projectId != null) setSelectedProjectId(projectId);
+      setPageHistory(pageTrail(page));
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   const [isSystemOpen, setIsSystemOpen] = useState(false);
   const [mobileOpen, setMobileOpen]     = useState(false);
@@ -399,6 +435,12 @@ function AppInner() {
     );
   }
 
+  // A page opened from a link/refresh that this visitor may not see falls back
+  // to Home — keep the banner and breadcrumb in step with what is rendered.
+  const ADMIN_PAGES = ["sys-health", "users", "news-admin", "task-tracking", "finance"];
+  const shownPage = (ADMIN_PAGES.includes(currentPage) && user?.role !== "admin")
+    || (currentPage === "profile" && !user) ? "home" : currentPage;
+
   const renderContent = () => {
     if (currentPage === "profile" && user) {
       return <ProfilePage user={user} onLogout={() => { logout(); navigate("home"); }} />;
@@ -411,7 +453,7 @@ function AppInner() {
     if (currentPage === "family-tree") return <FamilyTreePage />;
     if (currentPage === "projects")    return (
       <ProjectsPage
-        onSelectProject={(id) => { setSelectedProjectId(id); navigate("project-detail"); }}
+        onSelectProject={(id) => { setSelectedProjectId(id); navigate("project-detail", id); }}
         onViewTaskTracking={() => navigate("task-tracking")}
       />
     );
@@ -441,8 +483,8 @@ function AppInner() {
         setMobileOpen={setMobileOpen}
       />
       <main className="flex-grow">
-        <PageBanner currentPage={currentPage} />
-        <Breadcrumb pageHistory={pageHistory} navigateToIndex={navigateToIndex} />
+        <PageBanner currentPage={shownPage} />
+        <Breadcrumb pageHistory={shownPage === currentPage ? pageHistory : ["home"]} navigateToIndex={navigateToIndex} />
         <Suspense fallback={<PageFallback />}>
           {renderContent()}
         </Suspense>
