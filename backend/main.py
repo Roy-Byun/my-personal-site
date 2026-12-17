@@ -2,9 +2,11 @@ import logging
 import os
 
 from apscheduler.schedulers.background import BackgroundScheduler
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect, text
+from sqlalchemy.exc import IntegrityError
 
 from auth_utils import hash_password
 from database import Base, SessionLocal, engine
@@ -41,6 +43,20 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.exception_handler(IntegrityError)
+async def _integrity_error(request: Request, exc: IntegrityError) -> JSONResponse:
+    """A unique/foreign-key constraint caught what an app-level check missed —
+    usually two simultaneous requests creating the same thing. That's a
+    conflict, not a server crash, so answer 409 instead of 500."""
+    logging.getLogger(__name__).warning("integrity error on %s %s: %s",
+                                        request.method, request.url.path, exc.orig)
+    return JSONResponse(status_code=409, content={"detail": "Conflict: this was already created or changed by another request. Refresh and try again."})
+
+
+# NOTE: this scheduler runs inside the API process. Running uvicorn with
+# --workers N would start N schedulers and run every job N times (duplicate
+# recurring transactions, news fetches). Move it to its own process before
+# adding workers.
 _scheduler = BackgroundScheduler(timezone="UTC")
 
 
@@ -188,10 +204,14 @@ def _seed_finance_categories() -> None:
     from finance.ledger import seed_default_categories
     from models import FinanceCategory
 
+    from finance.ledger import get_profile
+
     db = SessionLocal()
     try:
         if not db.query(FinanceCategory).count():
             seed_default_categories(db)
+        get_profile(db)  # make sure the singleton profile row exists
+        db.commit()
     finally:
         db.close()
 
