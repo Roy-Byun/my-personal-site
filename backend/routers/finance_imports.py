@@ -16,9 +16,10 @@ import uuid
 from datetime import date, datetime, timedelta
 from typing import List, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ValidationError
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from auth_utils import require_admin
@@ -341,6 +342,126 @@ JSON Schema:
 def list_imports(_: User = Depends(require_admin), db: Session = Depends(get_db)):
     imps = db.query(FinanceStatementImport).order_by(FinanceStatementImport.id.desc()).all()
     return [_import_out(db, i) for i in imps]
+
+
+# ── Coverage: which statements are in, per account and month ───────────────
+
+_STAGE_ORDER = {"accounts": 0, "review": 1, "done": 2}  # lower = further from done
+
+
+def _import_refs(db: Session, imp: FinanceStatementImport) -> set[str]:
+    refs = {a.external_account_ref for a in _payload_accounts(imp)}
+    refs |= {r for (r,) in db.query(FinanceImportTransaction.account_ref)
+             .filter(FinanceImportTransaction.import_id == imp.id).distinct()}
+    return {r for r in refs if r}
+
+
+def _statement_month(db: Session, imp: FinanceStatementImport) -> Optional[date]:
+    """A statement belongs to the month its period ENDS (a 15 Aug - 14 Sep card
+    cycle is the September statement), so each account gets one per month."""
+    end = imp.period_end
+    if end is None:
+        (end,) = db.query(func.max(FinanceImportTransaction.transaction_date)).filter(
+            FinanceImportTransaction.import_id == imp.id).one()
+    return end.replace(day=1) if end else None
+
+
+@router.get("/imports/coverage")
+def import_coverage(
+    year: int = Query(default_factory=lambda: date.today().year, ge=2000, le=2100),
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Year grid for the Import tab: for each statement account and month,
+    whether that month's statement is uploaded and how far it got.
+
+    Cell state:
+      accounts - uploaded, but the account doesn't exist yet (create it)
+      review   - uploaded, rows still waiting for review / approval
+      done     - uploaded and every row approved or ignored
+      missing  - month is over and no statement yet
+      open     - current month (statement not out yet)
+      future   - later month
+      none     - before this account's first statement (not tracked yet)
+    """
+    accounts = db.query(FinanceAccount).all()
+    by_ref = {a.external_ref: a for a in accounts if a.external_ref}
+    today = date.today()
+    this_month = today.replace(day=1)
+
+    first_month: dict[str, date] = {}           # earliest statement month per ref, any year
+    payload_names: dict[str, tuple] = {}        # ref -> (name, institution) from uploads
+    cells: dict[tuple[str, int], dict] = {}     # (ref, month) -> cell for this year
+    for imp in db.query(FinanceStatementImport).all():
+        month = _statement_month(db, imp)
+        if month is None:
+            continue
+        refs = _import_refs(db, imp)
+        for a in _payload_accounts(imp):
+            payload_names.setdefault(a.external_account_ref, (a.account_name, imp.institution))
+        missing_acct = any(r not in by_ref for r in refs)
+        counts = _counts(db, imp.id)
+        open_rows = counts.get("pending", 0) + counts.get("needs_review", 0) + counts.get("duplicate", 0)
+        stage = "accounts" if missing_acct else ("review" if open_rows or imp.status != "completed" else "done")
+        for ref in refs:
+            if ref not in first_month or month < first_month[ref]:
+                first_month[ref] = month
+            if month.year != year:
+                continue
+            cell = cells.setdefault((ref, month.month), {"state": stage, "imports": []})
+            if _STAGE_ORDER[stage] < _STAGE_ORDER[cell["state"]]:
+                cell["state"] = stage
+            cell["imports"].append({
+                "id": imp.id, "institution": imp.institution,
+                "period_start": imp.period_start, "period_end": imp.period_end,
+                "status": imp.status, "open_rows": open_rows, "total_rows": counts.get("total", 0),
+            })
+
+    # Rows: every account that takes statements (has an external ref), plus refs
+    # seen in uploads whose account hasn't been created yet.
+    def _label(r):
+        name, inst = payload_names.get(r, (r, None))
+        if r in by_ref:
+            return by_ref[r].name, by_ref[r].institution or inst
+        return name, inst
+
+    refs = sorted(set(by_ref) | set(first_month), key=lambda r: (_label(r)[0] or r).lower())
+    rows = []
+    for ref in refs:
+        acct = by_ref.get(ref)
+        if acct is not None and not acct.is_active and ref not in first_month:
+            continue
+        start = first_month.get(ref)
+        months = []
+        for m in range(1, 13):
+            mdate = date(year, m, 1)
+            cell = cells.get((ref, m))
+            if cell is None:
+                if mdate > this_month:
+                    state = "future"
+                elif mdate == this_month:
+                    state = "open"
+                elif start is None or mdate < start:
+                    state = "none"
+                else:
+                    state = "missing"
+                cell = {"state": state, "imports": []}
+            months.append({"month": m, **cell})
+        rows.append({
+            "ref": ref,
+            "account_id": acct.id if acct else None,
+            "name": _label(ref)[0] or ref,
+            "institution": _label(ref)[1],
+            "exists": acct is not None,
+            "months": months,
+        })
+
+    summary = {s: 0 for s in ("accounts", "review", "done", "missing")}
+    for row in rows:
+        for c in row["months"]:
+            if c["state"] in summary:
+                summary[c["state"]] += 1
+    return {"year": year, "accounts": rows, "summary": summary}
 
 
 @router.get("/imports/{import_id}")

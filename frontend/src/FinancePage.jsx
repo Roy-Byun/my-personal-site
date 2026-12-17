@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   LayoutDashboard, Landmark, ArrowLeftRight, LineChart as LineChartIcon,
   Target, Settings2, Plus, Pencil, Trash2, X, RefreshCw, DownloadCloud, Repeat,
@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "./AuthContext";
 import FinanceDashboard from "./FinanceDashboard";
+import ImportCoverage from "./ImportCoverage";
 import { fmtMoney } from "./financeFormat";
 
 // ── shared UI helpers (mirror ProjectsPage.jsx conventions) ──────────────────
@@ -1712,6 +1713,10 @@ const ImportTab = ({ accounts, categories, reloadAll }) => {
   const [onlyOpen, setOnlyOpen] = useState(true);
   const [editRow, setEditRow] = useState(null);
   const [showPrompt, setShowPrompt] = useState(false);
+  const [coverageYear, setCoverageYear] = useState(() => new Date().getFullYear());
+  const [coverage, setCoverage] = useState(null);
+  const [coverageErr, setCoverageErr] = useState("");
+  const reviewRef = useRef(null);
   const catName = categoryPath(categories);
   const accByRef = Object.fromEntries(accounts.filter((a) => a.external_ref).map((a) => [a.external_ref, a]));
 
@@ -1725,10 +1730,19 @@ const ImportTab = ({ accounts, categories, reloadAll }) => {
       setDetail(d); setRows(q); setChecked({});
     } catch (e) { setErrors([e.message]); }
   }, []);
+  const loadCoverage = useCallback(async () => {
+    try { setCoverage(await api(`/imports/coverage?year=${coverageYear}`)); setCoverageErr(""); }
+    catch (e) { setCoverageErr(e.message); }
+  }, [coverageYear]);
   useEffect(() => { loadImports(); }, [loadImports]);
+  useEffect(() => { loadCoverage(); }, [loadCoverage]);
   useEffect(() => { loadBatch(selected); }, [selected, loadBatch]);
 
-  const refresh = async () => { await Promise.all([loadImports(), loadBatch(selected)]); };
+  const refresh = async () => { await Promise.all([loadImports(), loadBatch(selected), loadCoverage()]); };
+  const openImport = (id) => {
+    setSelected(id);
+    reviewRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   const onFile = (e) => {
     const file = e.target.files?.[0];
@@ -1744,7 +1758,7 @@ const ImportTab = ({ accounts, categories, reloadAll }) => {
     try {
       const imp = await api("/imports", { method: "POST", body: raw });
       setRaw(""); setMsg(`Staged ${imp.counts.total} rows — ${imp.counts.pending} ready, ${imp.counts.needs_review} to review, ${imp.counts.duplicate} possible duplicates.`);
-      await loadImports(); setSelected(imp.id);
+      await Promise.all([loadImports(), loadCoverage()]); setSelected(imp.id);
     } catch (e) { setErrors(e.errors?.length ? e.errors : [e.message]); } finally { setBusy(""); }
   };
   const act = async (label, fn) => {
@@ -1780,6 +1794,11 @@ const ImportTab = ({ accounts, categories, reloadAll }) => {
 
   return (
     <div className="space-y-6">
+      <ImportCoverage
+        data={coverage} year={coverageYear} onYear={setCoverageYear} error={coverageErr}
+        onOpenImport={openImport} onMissing={() => setShowPrompt(true)}
+      />
+
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
         <div className="flex flex-wrap justify-between items-start gap-2 mb-3">
           <div>
@@ -1812,7 +1831,7 @@ const ImportTab = ({ accounts, categories, reloadAll }) => {
       )}
       {msg && <p className="text-sm text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">{msg}</p>}
 
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-5">
+      <div ref={reviewRef} className="grid grid-cols-1 lg:grid-cols-4 gap-5 scroll-mt-4">
         <div className="lg:col-span-1">
           <h3 className="text-sm font-bold text-slate-700 mb-2">Imports</h3>
           <div className="space-y-2">
