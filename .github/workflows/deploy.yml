@@ -6,12 +6,18 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Runs on GitHub's machines first; if any backend test fails, the deploy
+  # job never starts and the Mini PC keeps running the previous version.
+  test:
+    uses: ./.github/workflows/tests.yml
+
   deploy:
+    needs: test
     runs-on: self-hosted # Runs on your Roika Mini PC
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Generate Version Variables
         run: |
