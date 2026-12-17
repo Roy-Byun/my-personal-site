@@ -12,12 +12,14 @@ Nothing reaches finance_transactions without passing through approve.
 """
 
 import json
+import logging
 import uuid
 from datetime import date, datetime, timedelta
 from typing import List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -25,7 +27,7 @@ from sqlalchemy.orm import Session
 from auth_utils import require_admin
 from database import get_db
 from finance import constants as C
-from finance import ledger
+from finance import ledger, statement_archive
 from finance.import_validation import (
     IMPORT_SCHEMA,
     ImportAccount,
@@ -50,6 +52,8 @@ from models import (
 )
 from routers.finance import invalidate_summary_cache
 
+log = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/finance", tags=["finance:imports"])
 
 MAX_IMPORT_BYTES = 2_000_000
@@ -69,6 +73,10 @@ class ImportOut(BaseModel):
     import_notes: Optional[str]
     created_at: datetime
     counts: dict = {}
+    # Where the uploaded JSON is kept on the Mini PC (relative to
+    # STATEMENTS_DIR), or None if there's no file for this import.
+    original_file: Optional[str] = None
+    archive_error: Optional[str] = None
     model_config = {"from_attributes": True}
 
 
@@ -169,6 +177,8 @@ def _counts(db: Session, import_id: int) -> dict:
 def _import_out(db: Session, imp: FinanceStatementImport) -> ImportOut:
     out = ImportOut.model_validate(imp)
     out.counts = _counts(db, imp.id)
+    kept = statement_archive.find(imp.id)
+    out.original_file = statement_archive.relative(kept) if kept else None
     return out
 
 
@@ -282,7 +292,35 @@ def _create_import(raw_bytes: bytes, db: Session):
         ))
     db.commit()
     db.refresh(imp)
-    return _import_out(db, imp)
+
+    # 4. Keep the original upload as a file on the Mini PC, filed by statement
+    #    month. The import itself is already saved: if the disk write fails,
+    #    say so in the response rather than losing the import.
+    end = st.statement_period_end or max((t.transaction_date for t in payload.transactions), default=None)
+    archive_error = None
+    try:
+        statement_archive.save(
+            imp.id, raw_bytes,
+            statement_month=end.replace(day=1) if end else None,
+            period_end=st.statement_period_end, institution=st.institution,
+            refs=[a.external_account_ref for a in payload.accounts] or {t.account_ref for t in payload.transactions},
+        )
+    except OSError as e:
+        log.error("could not keep original JSON for import %s: %s", imp.id, e)
+        archive_error = f"Imported, but the original JSON could not be saved to the statements folder ({e.strerror or e})."
+    out = _import_out(db, imp)
+    out.archive_error = archive_error
+    return out
+
+
+@router.get("/imports/{import_id}/original")
+def download_original(import_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """The JSON exactly as it was uploaded, from the statements folder."""
+    _get_import(db, import_id)
+    path = statement_archive.find(import_id)
+    if path is None:
+        raise HTTPException(404, "No original JSON is kept for this import (uploaded before files were kept).")
+    return FileResponse(path, media_type="application/json", filename=path.name)
 
 
 @router.get("/imports/schema")
@@ -837,6 +875,10 @@ def delete_import(import_id: int, _: User = Depends(require_admin), db: Session 
     db.query(FinanceImportWarning).filter(FinanceImportWarning.import_id == import_id).delete()
     db.delete(imp)
     db.commit()
+    try:
+        statement_archive.retire(import_id)   # kept in _deleted/, not erased
+    except OSError as e:
+        log.error("could not move original JSON of deleted import %s: %s", import_id, e)
 
 
 # ── Merchant rules ───────────────────────────────────────────────────────────

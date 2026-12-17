@@ -34,6 +34,10 @@ services:
     build: ./backend
     volumes:
       - /proc:/host/proc:ro
+      # Original statement JSON uploads, filed by year/month (see
+      # backend/finance/statement_archive.py). Outside the repo checkout,
+      # which each deploy cleans.
+      - ${STATEMENTS_DIR:-/srv/personal-site-statements}:/data/statements
       - /sys:/host/sys:ro
     environment:
       - DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}
@@ -51,6 +55,7 @@ services:
       - SMTP_PASSWORD=${SMTP_PASSWORD:-}
       - SMTP_FROM=${SMTP_FROM:-}
       - SMTP_STARTTLS=${SMTP_STARTTLS:-true}
+      - STATEMENTS_DIR=/data/statements
       # ts.net = remote (over Tailscale); the http:// entries = fast local
       # access on the home LAN, bypassing Tailscale entirely.
       - ALLOWED_ORIGINS=https://roika-server.hedgehog-heptatonic.ts.net,http://192.168.88.10,http://roika.local,http://localhost

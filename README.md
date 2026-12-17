@@ -90,6 +90,24 @@ docker compose exec -T db sh -c 'pg_restore --clean --if-exists --no-owner -U "$
 docker compose start backend
 ```
 
+**Statement files**
+
+Every statement JSON uploaded on the Finance → Import tab is also saved, byte for byte, on the Mini PC:
+
+```
+/srv/personal-site-statements/           (or the STATEMENTS_DIR secret)
+  2026/
+    2026-09/
+      2026-09-30_dbs_dbs+robo_import-12.json
+      2026-09-14_citi_citi_import-13.json
+  _deleted/                               imports deleted in the app end up here
+```
+
+- The folder is the statement month, meaning the month the statement period ends. That's the same rule the Import tab's year grid uses.
+- The file name gives the period end date, bank, account refs and the import number in the app.
+- Each import's review panel has an "Original JSON" download button.
+- These files aren't in the database backup. Point `STATEMENTS_DIR` at a Syncthing folder, or include `/srv/personal-site-statements` in whatever backs up the Mini PC.
+
 **Common Environment Variables**
 
 - `DATABASE_URL` — connection string for Postgres (used by the backend). If not set, a local SQLite fallback is used.

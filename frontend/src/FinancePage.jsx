@@ -1757,7 +1757,9 @@ const ImportTab = ({ accounts, categories, reloadAll }) => {
     } catch (e) { setErrors([`Not valid JSON: ${e.message}`]); setBusy(""); return; }
     try {
       const imp = await api("/imports", { method: "POST", body: raw });
-      setRaw(""); setMsg(`Staged ${imp.counts.total} rows — ${imp.counts.pending} ready, ${imp.counts.needs_review} to review, ${imp.counts.duplicate} possible duplicates.`);
+      setRaw(""); setMsg(`Staged ${imp.counts.total} rows — ${imp.counts.pending} ready, ${imp.counts.needs_review} to review, ${imp.counts.duplicate} possible duplicates.`
+        + (imp.original_file ? ` Original saved as statements/${imp.original_file}.` : "")
+        + (imp.archive_error ? ` Note: ${imp.archive_error}` : ""));
       await Promise.all([loadImports(), loadCoverage()]); setSelected(imp.id);
     } catch (e) { setErrors(e.errors?.length ? e.errors : [e.message]); } finally { setBusy(""); }
   };
@@ -1861,6 +1863,13 @@ const ImportTab = ({ accounts, categories, reloadAll }) => {
                   {detail.import.institution || "Statement"} · {counts.total} rows
                   <span className="font-normal text-slate-500"> — {counts.approved} approved, {counts.pending} ready, {counts.needs_review} review, {counts.duplicate} duplicate?, {counts.ignored} ignored</span>
                 </h3>
+                {detail.import.original_file && (
+                  <a href={`/api/finance/imports/${detail.import.id}/original`} download
+                    title={`statements/${detail.import.original_file}`}
+                    className="text-xs font-semibold text-slate-600 border border-slate-200 rounded-lg px-2.5 py-1.5 hover:bg-slate-50 flex items-center gap-1">
+                    <DownloadCloud className="w-3.5 h-3.5" /> Original JSON
+                  </a>
+                )}
                 <button onClick={refresh} className="text-slate-400 hover:text-indigo-600 p-1.5" aria-label="Refresh"><RefreshCw className="w-4 h-4" /></button>
                 {counts.approved === 0 && (
                   <button onClick={deleteBatch} disabled={!!busy} className="text-sm text-slate-500 border rounded-lg px-3 py-1.5 hover:bg-slate-50 flex items-center gap-1"><Trash2 className="w-4 h-4" /> Delete</button>
