@@ -84,6 +84,11 @@ class UserAdminOut(BaseModel):
     # profile
     profile_picture_url: Optional[str]
     created_at: datetime
+    # account status — the admin list shows these
+    is_active: Optional[bool] = True
+    is_suspended: Optional[bool] = False
+    suspended_until: Optional[datetime] = None
+    suspension_reason: Optional[str] = None
 
     model_config = {"from_attributes": True}
 
