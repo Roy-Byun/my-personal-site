@@ -118,3 +118,19 @@ def test_stale_import_status_is_repaired(db):
     db.refresh(imp)
     assert imp.status == "completed"
     assert refresh_all_import_statuses(db) == 0
+
+
+# ── User list shows account status ──────────────────────────────────────────
+
+def test_user_list_reports_suspension(db):
+    admin = _user(db, "roy", "admin")
+    other = _user(db, "tester", "user")
+    c = _client(db, admin)
+    prefix = users.router.prefix
+    r = c.post(f"{prefix}/{other.id}/suspend", json={"duration": "permanent"})
+    assert r.status_code == 200
+    rows = {u["username"]: u for u in c.get(prefix).json()}
+    assert rows["tester"]["is_suspended"] is True
+    assert rows["tester"]["suspended_until"] is None
+    assert rows["roy"]["is_suspended"] is False
+    assert rows["roy"]["is_active"] is True
