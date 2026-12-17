@@ -1,11 +1,14 @@
 # My Personal Website
 
+[![Backend tests](https://github.com/Roy-Byun/my-personal-site/actions/workflows/tests.yml/badge.svg)](https://github.com/Roy-Byun/my-personal-site/actions/workflows/tests.yml)
+[![Deploy to Mini PC](https://github.com/Roy-Byun/my-personal-site/actions/workflows/deploy.yml/badge.svg)](https://github.com/Roy-Byun/my-personal-site/actions/workflows/deploy.yml)
+
 **A concise guide for local development, Docker Compose deployment, and troubleshooting.**
 
 **Overview**
 
 - **What**: React + Vite frontend (`frontend/`) and FastAPI backend (`backend/`), served behind Nginx (`nginx.conf`).
-- **Orchestration**: `docker-compose.yml` builds and runs `frontend`, `backend`, `nginx`, and `db` services.
+- **Orchestration**: `docker-compose.yml` builds and runs `frontend`, `backend`, `nginx`, `db` and `db-backup` services.
 
 **Quick Links**
 
@@ -91,6 +94,7 @@ docker compose start backend
 
 - `DATABASE_URL` — connection string for Postgres (used by the backend). If not set, a local SQLite fallback is used.
 - `PROCFS_PATH` — set in `docker-compose.yml` to mount `/proc` for host metrics collection.
+- The full list, with what each one does, is in [.env.example](.env.example).
 
 **Project Structure (high level)**
 
@@ -132,11 +136,6 @@ git commit -am "Short summary"
 git push origin feature/my-change
 ```
 
-**Next tasks**
+**Configuration**
 
-- Consider adding an `.env.example` with `DATABASE_URL` and Postgres settings.
-- Replace the placeholder GitHub Actions badge with the real `OWNER/REPO` path.
-
----
-
-If you'd like, I can also add an `.env.example`, tidy `CONTRIBUTING.md`, or open a PR for the README change.
+All settings are environment variables; [.env.example](.env.example) lists every one with what it does. Copy it to `.env` for local Docker runs. The Mini PC's `.env` is written by the deploy workflow from repository secrets.

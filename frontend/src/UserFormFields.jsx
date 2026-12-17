@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import CountryCodeSelect from "./CountryCodeSelect";
 
 export const inputCls =
@@ -15,7 +15,7 @@ export function SectionLabel({ children }) {
 function useLunarCalc(solarDate) {
   const [result, setResult] = useState(null);
   useEffect(() => {
-    if (!solarDate) { setResult(null); return; }
+    if (!solarDate) return;
     const t = setTimeout(() => {
       fetch(`/api/utils/solar-to-lunar?date=${solarDate}`, { credentials: "include" })
         .then(r => r.ok ? r.json() : null)
@@ -24,7 +24,7 @@ function useLunarCalc(solarDate) {
     }, 500);
     return () => clearTimeout(t);
   }, [solarDate]);
-  return result;
+  return solarDate ? result : null;
 }
 
 /**
@@ -34,14 +34,17 @@ function useLunarCalc(solarDate) {
  * setForm: standard React setState
  */
 export function UserFormFields({ form, setForm }) {
-  const lunarAutoFilled = useRef(false);
+  // True once the user has typed a lunar date themselves (or the form opened
+  // with one already saved): from then on a solar change won't overwrite it.
+  // Kept in state, not a ref, so the badge and clear button re-render with it.
+  const [manualLunar, setManualLunar] = useState(() => Boolean(form.birthday_lunar));
   const autoLunar = useLunarCalc(form.birthday);
+  const lunarIsAuto = !manualLunar && Boolean(form.birthday_lunar) && form.birthday_lunar === autoLunar;
 
   // Auto-populate lunar date when solar changes, unless user manually entered a value
   useEffect(() => {
-    if (autoLunar && (!form.birthday_lunar || lunarAutoFilled.current)) {
+    if (autoLunar && !manualLunar) {
       setForm(prev => ({ ...prev, birthday_lunar: autoLunar }));
-      lunarAutoFilled.current = true;
     }
   }, [autoLunar]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -53,12 +56,13 @@ export function UserFormFields({ form, setForm }) {
   }
 
   function handleLunarChange(e) {
-    lunarAutoFilled.current = false; // user is manually editing — stop auto-fill
+    setManualLunar(true); // user is manually editing — stop auto-fill
     setForm(prev => ({ ...prev, birthday_lunar: e.target.value }));
   }
 
   function handleClearLunar() {
-    lunarAutoFilled.current = false;
+    // Back to automatic: refills the next time the solar date changes.
+    setManualLunar(false);
     setForm(prev => ({ ...prev, birthday_lunar: "" }));
   }
 
@@ -92,7 +96,7 @@ export function UserFormFields({ form, setForm }) {
         <div>
           <label className="block text-xs font-medium text-slate-500 mb-1 flex items-center gap-1.5">
             음력 (Lunar)
-            {lunarAutoFilled.current && form.birthday_lunar && (
+            {lunarIsAuto && (
               <span className="text-[9px] font-semibold text-indigo-500 bg-indigo-50 px-1.5 py-0.5 rounded-full">
                 자동계산
               </span>
@@ -105,7 +109,7 @@ export function UserFormFields({ form, setForm }) {
               onChange={handleLunarChange}
               className={inputCls}
             />
-            {lunarAutoFilled.current && form.birthday_lunar && (
+            {lunarIsAuto && (
               <button
                 type="button"
                 onClick={handleClearLunar}

@@ -23,7 +23,17 @@ export default defineConfig([
       },
     },
     rules: {
-      'no-unused-vars': ['error', { varsIgnorePattern: '^[A-Z_]' }],
+      // Capitalised names are components used only in JSX (e.g. `icon: Icon`),
+      // which the core rule can't see; that applies to arguments too.
+      'no-unused-vars': ['error', { varsIgnorePattern: '^[A-Z_]', argsIgnorePattern: '^[A-Z_]' }],
+      // Flags the usual "load data when the page opens" effect
+      // (useEffect(() => { load() }, [load]) where load awaits a fetch and then
+      // sets state). That doesn't cascade renders, so keep it visible as a
+      // warning rather than an error.
+      'react-hooks/set-state-in-effect': 'warn',
+      // Only affects hot reload during `npm run dev` (a full reload instead of
+      // a fast refresh); no effect on the built site.
+      'react-refresh/only-export-components': 'warn',
     },
   },
 ])

@@ -631,3 +631,16 @@ def test_tax_estimate_endpoint_uses_profile_and_ledger(client):
                                                    "bonus": 5000, "rebate_pct": 0}).json()
     assert r["gross_income"] == 35_000 and r["tax"] == 200 + 4_000 * 0.035  # chargeable 34,000
     assert r["monthly_set_aside"] == round(r["tax"] / 6, 2)
+
+
+# ── Input validation ─────────────────────────────────────────────────────────
+
+def test_currency_codes_are_validated_not_500(client):
+    # Too long / not letters -> 422 (used to reach the VARCHAR(3) column and 500)
+    assert client.put("/finance/fx", json={"base": "SGDX", "quote": "USD", "rate": 0.7}).status_code == 422
+    assert client.put("/finance/fx", json={"base": "SG1", "quote": "USD", "rate": 0.7}).status_code == 422
+    assert client.put("/finance/fx", json={"base": "SGD", "quote": "USD", "rate": 0}).status_code == 422
+    assert client.post("/finance/accounts", json={"name": "x", "account_type": "cash", "currency": "dollars"}).status_code == 422
+    # Lower case is accepted and normalised
+    r = client.post("/finance/accounts", json={"name": "y", "account_type": "cash", "currency": "usd"})
+    assert r.status_code == 201 and r.json()["currency"] == "USD"
