@@ -196,6 +196,7 @@ def _holiday_events_in_range(start: date, end: date) -> list[dict]:
 def list_events(
     start: Optional[date] = Query(None),
     end: Optional[date] = Query(None),
+    current_user: Optional[User] = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ):
     today = date.today()
@@ -271,6 +272,16 @@ def list_events(
         db.rollback()
 
     result.extend(_holiday_events_in_range(start, end))
+
+    if current_user is None:
+        # The site is reachable from the internet (Tailscale Funnel). Visitors
+        # who aren't logged in only get events marked public and the public
+        # holidays — never private events or family members' birthdays (which
+        # would expose names and dates of birth).
+        result = [
+            r for r in result
+            if r.get("is_public") and r.get("event_type") != "birthday"
+        ]
 
     result.sort(key=lambda x: x["event_date"])
     return result

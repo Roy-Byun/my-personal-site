@@ -78,9 +78,17 @@ def get_optional_user(
         user_id: str = payload.get("sub")
         if user_id is None:
             return None
-        return db.query(User).filter(User.id == int(user_id)).first()
+        user = db.query(User).filter(User.id == int(user_id)).first()
     except Exception:
         return None
+    if user is None or not getattr(user, "is_active", True):
+        return None
+    # A suspended or banned account sees only what any visitor sees.
+    if getattr(user, "is_suspended", False):
+        until = getattr(user, "suspended_until", None)
+        if until is None or until > datetime.utcnow():
+            return None
+    return user
 
 
 def require_admin(current_user: User = Depends(get_current_user)) -> User:

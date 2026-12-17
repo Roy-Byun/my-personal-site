@@ -86,7 +86,11 @@ def list_posts(
     current_user: Optional[User] = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ):
-    uid = current_user.id if current_user else None
+    if current_user is None:
+        # Family posts are for family members only; visitors who aren't
+        # logged in get an empty feed (the widgets show their empty state).
+        return {"posts": [], "total": 0, "page": page, "per_page": PER_PAGE, "has_more": False}
+    uid = current_user.id
     q = db.query(FamilyPost).order_by(
         FamilyPost.is_pinned.desc(), FamilyPost.created_at.desc()
     )
