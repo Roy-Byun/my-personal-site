@@ -475,6 +475,8 @@ class FinanceRecurring(Base):
     amount = Column(Float, nullable=False)                        # positive magnitude
     currency = Column(String(3), nullable=False, default="SGD")
     day_of_month = Column(Integer, nullable=False, default=1)     # 1-31, clamped to month length
+    frequency = Column(String(10), nullable=False, default="monthly")  # "monthly" | "yearly"
+    month_of_year = Column(Integer, nullable=True)                # 1-12, yearly items only
     type = Column(String, nullable=False, default="expense")      # "expense" | "income"
     category_id = Column(Integer, nullable=True)
     account_id = Column(Integer, nullable=True)

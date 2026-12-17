@@ -585,9 +585,10 @@ const FinanceDashboard = ({ refreshTick = 0, onOpenImport }) => {
               {rec.items.map((r) => (
                 <li key={r.id} className="flex justify-between py-2 text-sm">
                   <span className="text-slate-600">{r.label}
-                    <span className="text-slate-400"> · day {r.day_of_month} · next {r.next_charge_date}</span></span>
+                    <span className="text-slate-400"> · {r.frequency === "yearly" ? "yearly" : `day ${r.day_of_month}`}
+                      {r.next_charge_date ? ` · next ${r.next_charge_date}` : ""}</span></span>
                   <span className={`font-semibold ${r.type === "income" ? "text-emerald-600" : "text-slate-800"}`}>
-                    {fmtMoney(r.amount, r.currency)}
+                    {fmtMoney(r.amount, r.currency)}{r.frequency === "yearly" && <span className="text-xs font-normal text-slate-400">/yr</span>}
                   </span>
                 </li>
               ))}
